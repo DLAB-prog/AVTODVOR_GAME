@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#131b21"><title>Автодвор 1.2.2 — авторынок</title>
+<meta name="avtodvor-mode" content="telegram">
+<link rel="stylesheet" href="style.css?v=1.2.1">
+<body>
+<section id="startup" class="startup" aria-label="Запуск игры">
+  <div class="startup-content">
+    <strong class="logo">АВТО<i>ДВОР</i></strong>
+    <div id="startupIndicator" class="startup-indicator" aria-hidden="true"></div>
+    <p id="startupStatus" role="status">Загружаем игру…</p>
+    <button id="startupRetry" type="button" hidden>Попробовать снова</button>
+    <noscript>Для запуска игры нужен JavaScript.</noscript>
+  </div>
+  <p class="startup-note">Автодвор — симулятор перепродажи автомобилей. Сделки и деньги существуют только в игре.</p>
+</section>
+<header inert><div class="logo">АВТО<i>ДВОР</i></div><div class="header-actions"><button id="profile" class="header-help profile-nav" type="button" aria-label="Профиль" title="Профиль" hidden><span class="profile-icon" aria-hidden="true"></span></button><button id="learn" class="header-help" type="button">Как играть</button><button id="vip" class="vip-button" type="button" aria-haspopup="dialog" hidden>VIP</button></div><div class="wallet">Игровой баланс<strong id="cash">…</strong></div></header>
+<main inert><nav aria-label="Разделы"><button id="market">Авторынок</button><button id="garage">Гараж</button><button id="chat">Чат</button><button id="leaders" hidden>Рейтинг</button><button id="playerMarket" hidden>Рынок игроков</button></nav><div id="notice" class="notice" role="status"></div><section id="screen"></section></main>
+<dialog id="carIndexDialog" aria-labelledby="carIndexTitle">
+  <div class="vip-heading">
+    <h2 id="carIndexTitle">Индекс</h2>
+    <button id="closeCarIndex" type="button" autofocus>Назад</button>
+  </div>
+  <div id="carIndexCards" class="car-index-cards"></div>
+</dialog>
+<dialog id="rankProfileDialog" aria-labelledby="rankProfileTitle"></dialog>
+<dialog id="indexCelebration" aria-labelledby="indexCelebrationTitle" aria-describedby="indexCelebrationText">
+  <span class="medal-icon medal-platinum" aria-hidden="true">✦</span>
+  <h2 id="indexCelebrationTitle">Поздравляем!</h2>
+  <p id="indexCelebrationText">Вы полностью собрали все машины в коллекции!</p>
+  <p>Платиновая медаль добавлена в достижения.</p>
+  <button id="leaveIndexCelebration" type="button" autofocus>Выйти</button>
+</dialog>
+<dialog id="vipDialog" aria-labelledby="vipTitle"></dialog>
+<dialog id="marketPublishDialog" aria-labelledby="marketPublishTitle"></dialog>
+<dialog id="creditsDialog" aria-labelledby="creditsTitle">
+  <div class="vip-heading">
+    <h2 id="creditsTitle">Источники фотографий</h2>
+    <button id="closeCredits" type="button" autofocus>Назад</button>
+  </div>
+  <div id="creditsBody"></div>
+</dialog>
+<script src="game.js?v=1.2.2"></script><script src="trade.js?v=1.2.1"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.1.7"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.2"></script><script src="premium.js?v=1.1.7"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
+'use strict';
+function photo(car){
+ const filename=listingPhoto(car,state.seed);
+ if(!filename) return '<div class="carphoto photo-placeholder">Фото пока нет</div>';
+ return '<img class="carphoto" loading="lazy" src="'+photoPath(filename)+'" alt="'+modelTitle(car.name)+'">';
+}
+const $=id=>document.getElementById(id);
+let db,state,page='market',selected=null,confirming=false,busy=false,shownSlot, marketBand=0;
+let listingReturn = null;
+
+function setGameProfile(next, cue) {
+  const previous = state;
+  state = next;
+  updateHeaderIndexMedal();
+  if (!previous || previous.gameBase !== next.gameBase ||
+      previous.carIndex?.length !== next.carIndex?.length) updateCarIndex();
+  checkIndexCelebration();
+  if (cue) {
+    gameSound.play(cue);
+    return;
+  }
+  if (!previous || previous.seasonNumber !== next.seasonNumber || previous.gameBase !== next.gameBase) return;
+  const previousLengths = new Map(previous.chats.map(chat => [chat.id, chat.messages.length]));
+  const received = next.chats.some(chat =>
+    chat.messages.slice(previousLengths.get(chat.id) ?? 0).some(message => !message.me)
+  );
+  if (received) gameSound.play('message');
+}
+function localSaved(change){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction('profile','readwrite'),store=tx.objectStore('profile'),req=store.get('player');let result,error;
+  req.onsuccess=()=>{try{const data=req.result||{schema:1,seed:crypto.getRandomValues(new Uint32Array(1))[0],balance:startingBalance,cars:[]};
+   if(data.schema!==1)throw Error('Для этого сохранения требуется более новая версия игры.');
+   const arrived=syncChats(data);
+   const indexRestored=rememberGarageIndex(data);
+   if(change)change(data);
+   const indexUpdated=change && rememberGarageIndex(data);
+   if(arrived||change||indexRestored||indexUpdated||!req.result)store.put(data,'player');
+   result=data;
+  }catch(e){error=e;tx.abort()}};
+  tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(error||tx.error||Error('Не удалось сохранить покупку.'));
+ })
+}
+function go(next, sync = false, scrollPosition = 0) {
+  threadId = null;
+  page = next;
+  selected = null;
+  listingReturn = null;
+  confirming = false;
+  buyoutChoice = null;
+  $('notice').textContent = '';
+  render();
+  window.scrollTo(0, scrollPosition);
+  if (next !== 'playerMarket' && $('marketPublishDialog').open) $('marketPublishDialog').close();
+  if (next === 'leaders') loadLeaderboard();
+  if (next === 'profile') loadPlayerProfile();
+  if (next === 'playerMarket' && hasVip()) loadPlayerMarket();
+  if (serverMode && (next === 'garage' || (sync && ['market', 'chat', 'playerMarket'].includes(next)))) refreshChats(true);
+}
+function available(){return visibleOffers(state.seed,slot()).filter(c=>!state.cars.some(a=>a.id===c.id)&&!state.sold?.includes(c.id))}
+function garageCarStatus(car) {
+  if (hasVip() && state.premiumView.carId === car.id) return 'На выставке';
+  if (car.ad || car.marketId) return 'На продаже';
+  return 'куплено';
+}
+function drawList(cars){
+ const grid=document.createElement('div');grid.className='grid';$('screen').append(grid);
+ for(const c of cars){const b=document.createElement('button');b.className='card';b.dataset.carId=c.id;b.innerHTML=''+photo(c)+'<span><b>'+modelTitle(c.name)+', '+c.year+'</b><small>'+engineLabel(c.engine)+' · '+(c.gearbox||'МКПП')+' · '+fmt(c.km)+' км</small><strong>'+money(c.ad?.price??c.price)+'</strong><small class="meta">'+((page==='garage'||page==='profile')?garageCarStatus(c):c.ad?'Моё объявление':'сегодня')+'</small></span>';if (page === 'garage' && buyoutChoice !== null) {
+  b.disabled = !canBuyout(c);
+  b.setAttribute('aria-pressed', String(buyoutChoice === c.id));
+  b.onclick = () => {buyoutChoice = c.id; render(); $('confirmBuyout')?.focus();};
+ } else b.onclick=()=>{
+  if (page === 'profile') go('garage', true);
+  listingReturn = {id: c.id, scroll: window.scrollY, top: b.getBoundingClientRect().top};
+  selected = c;
+  confirming = false;
+  $('notice').textContent = '';
+  render();
+  window.scrollTo(0, 0);
+ };grid.append(b)}
+}
+
+function closeListing() {
+  const previous = listingReturn;
+  go(page, false, previous?.scroll ?? 0);
+  if (!previous) return;
+  const card = [...$('screen').querySelectorAll('[data-car-id]')].find(item => item.dataset.carId === previous.id);
+  if (card) window.scrollBy(0, card.getBoundingClientRect().top - previous.top);
+}
+
+function carDescription(car) {
+ const bodies = {sedan:'Седан', hatch:'Хэтчбек', wagon:'Универсал', mini:'Городской компакт',
+   suv:'Кроссовер / внедорожник', coupe:'Купе', liftback:'Лифтбэк', mpv:'Компактвэн', convertible:'Кабриолет', 'shooting-brake':'Шутинг-брейк'};
+ const conditions = [
+  'На кузове есть потёртости и следы эксплуатации. При осмотре стоит проверить лакокрасочное покрытие.',
+  'Машина на ходу, салон ухожен. Осмотр возможен по договорённости.',
+  'Кузов выглядит аккуратно, салон чистый. Подходит для ежедневных поездок.'
+ ];
+ // The Almera N16 catalog includes both a saloon and a hatchback.
+ const body = listingPhoto(car, state.seed) === '24-1.jpg' ? 'hatch' : car.body;
+ const engine = car.engine === 'электро' ? 'Электрический' :
+   (car.fuel ? car.fuel + ', ' : '') + engineLabel(car.engine);
+ return '<h2>Характеристики</h2><dl class="car-specs">' +
+   [['⚙️', 'Двигатель', engine], ['🕹️', 'Коробка передач', car.gearbox || 'МКПП'],
+    ['🛣️', 'Пробег', fmt(car.km) + ' км'], ['🚘', 'Кузов', bodies[body] || 'Легковой'],
+    ['📅', 'Год выпуска', car.year]].map(([icon,label,value]) =>
+      '<div><dt><span aria-hidden="true">' + icon + '</span> ' + label + '</dt><dd>' + value + '</dd></div>'
+    ).join('') + '</dl><h2>Состояние</h2><p>' + (conditions[car.condition] || conditions[1]) + '</p>';
+}
+function tick(){tickPremium();tickSeason();const clock=$('clock');if(clock){let seconds=900-Math.floor(Date.now()/1000)%900;clock.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')}}
+function updateTelegramBackButton() {
+  const back = window.Telegram?.WebApp?.BackButton;
+  if (!back) return;
+  const dialogs = ['indexCelebration', 'carIndexDialog', 'rankProfileDialog', 'vipDialog', 'creditsDialog', 'marketPublishDialog'];
+  if (dialogs.some(id => $(id).open) || selected || page !== 'market') back.show();
+  else back.hide();
+}
+function render(){
+ if(!state)return;
+ updateTelegramBackButton();
+ $('cash').textContent=money(state.balance);$('garage').textContent='Гараж · '+state.cars.length;
+ for(const id of navigation)$(id).setAttribute('aria-pressed',String(page===id));
+ const marketButton = $('playerMarket');
+ marketButton.classList.toggle('vip-locked', !hasVip());
+ marketButton.setAttribute('aria-label', hasVip() ? 'Рынок игроков' : 'Рынок игроков · нужен VIP');
+ const screen=$('screen');chatBadge();if(page==='profile'){drawPlayerProfile();return}if(page==='playerMarket'){drawPlayerMarket();return}if(page==='leaders'){drawLeaderboard();return}if(page==='chat'){drawChat();return}
+ if(page==='training'){drawTraining();return}
+ if(page==='testPanel'&&localTestPanel){drawTestPanel();return}
+ if(page==='learn'){screen.innerHTML='<article class="detail"><h2>Как выбрать первую машину</h2><p>Открой объявление и сравни цену продавца со средней игровой ценой похожего автомобиля. Положительная разница показывает потенциальную прибыль.</p><div class="box">Учебный пример: продавец просит 90 000 ₽, а средняя цена — 100 000 ₽. Потенциальная прибыль составляет +10 000 ₽.</div><p>Подтверди покупку, затем открой гараж. '+(serverMode ? 'Деньги и машины сохраняются на сервере.' : 'Деньги и машины сохраняются в этом браузере.')+' В гараже можно выставить автомобиль на продажу. Прогноз ожидания первого покупателя виден при выборе цены продажи. Выбери «Согласен» или введи встречную цену.</p><p><button id="soundToggle" type="button" aria-label="Звуки игры" aria-pressed="false">Звуки игры</button></p><p><button id="openCredits" type="button">Источники фотографий</button></p><button id="back">Открыть рынок</button></article>';gameSound.bindToggle($('soundToggle'));$('openCredits').onclick=openPhotoCredits;$('back').onclick=()=>go('market');return}
+ if(!selected){shownSlot=slot();const cars=page==='garage'?state.cars:available().filter(car=>car.band===marketBand);screen.innerHTML='<div class="head"><h1>'+(page==='garage'?'Мой гараж':'Авторынок')+'</h1><small>'+(page==='garage'?'В собственности · '+cars.length:'Объявлений · '+cars.length+' &nbsp; / &nbsp; Обновление через <b class="clock" id="clock"></b>')+'</small></div>';
+ if(page==='garage' && serverMode){
+  screen.querySelector('.head').insertAdjacentHTML('beforeend','<button id="refreshGarage">Обновить</button>');
+  $('refreshGarage').onclick=()=>refreshChats(true);
+  const saveInfo = document.createElement('p');
+  saveInfo.className = 'save-info';
+  saveInfo.textContent = 'ID игрока · ' + (saveCode || '…');
+  screen.querySelector('.head').after(saveInfo);
+  drawPremiumGarage(saveInfo);
+ }
+ if(!cars.length&&page==='garage')screen.insertAdjacentHTML('beforeend','<p>Гараж пока пуст. Открой объявление на рынке и выбери первую машину.</p>');
+ if(page==='market'&&state.cars.some(c=>c.ad)){screen.insertAdjacentHTML('beforeend','<h2>Мои объявления</h2>');drawList(state.cars.filter(c=>c.ad));screen.insertAdjacentHTML('beforeend','<h2>Предложения рынка</h2>')}
+ if(page==='market'){
+  if(needsTraining(state, shownSlot)){
+   screen.insertAdjacentHTML('beforeend','<section class="box"><p>Гараж пуст, а денег на покупку пока не хватает.</p><button class="primary" id="startTraining">Найти машину для клиента · '+money(trainingReward)+'</button></section>');
+   $('startTraining').onclick=()=>go('training');
+  }
+  const selection=marketBands.map(([min,max],band)=>'<option value="'+band+'">'+compactPrice(min)+' – '+compactPrice(max)+' ₽</option>').join('');
+  screen.insertAdjacentHTML('beforeend','<label class="market-filter">Цена объявления <select id="marketBand">'+selection+'</select></label>');
+  $('marketBand').value=marketBand;
+  $('marketBand').onchange=event=>{marketBand=Number(event.target.value);render()};
+  const listings=cars;
+  if(listings.length) drawList(listings);
+  else screen.insertAdjacentHTML('beforeend','<p>В этой категории все объявления раскуплены. Новая подборка появится по таймеру.</p>');
+ }else drawList(cars);
+ if(page==='garage' && serverMode) drawTradeAnalytics(screen);
+ tick();return}
+ const c=selected,owned=state.cars.some(v=>v.id===c.id),gain=c.mean-c.price;
+ screen.innerHTML = '<article class="detail"><button id="back">← ' + (page==='garage'?'Гараж':'Объявления') +
+   '</button><h2>' + modelTitle(c.name) + ', ' + c.year + '</h2>' + photo(c) +
+   '<div class="pair"><span>' + (owned?'Цена покупки':'Цена продавца') + '</span><b class="amount">' +
+   money(c.price) + '</b></div>' + carDescription(c) + '<div class="box">' +
+   '<div class="pair">Средняя цена на рынке <b>' + money(c.mean) + '</b></div>' +
+   '<div class="pair">Ожидаемая прибыль <b class="' + (gain<0?'neg':'pos') + '">' +
+   (gain>0?'+':'') + money(gain) + '</b></div><small>' +
+   (gain>0?'Ниже средней цены':gain<0?'Выше средней цены':'По средней цене') + '</small></div>' +
+   '<div id="actions" class="bar"></div></article>';
+  $('back').onclick=closeListing;
+ if(owned){
+  const car=state.cars.find(v=>v.id===c.id);
+  if(car.marketId) drawListedCar(car);
+  else {
+    if(!hasVip() || state.premiumView.carId!==car.id) tradePanel(car);
+    drawPremiumCarActions(car);
+  }
+  return;
+ }
+ const a=$('actions');
+ if(state.balance<c.price){a.textContent='Для покупки не хватает '+money(c.price-state.balance);return}
+ if(confirming){a.innerHTML='<span>После покупки останется <b>'+money(state.balance-c.price)+'</b></span><button class="purchase-action" id="buy">Подтвердить покупку</button><button id="cancel">Отмена</button>';$('buy').onclick=()=>buy(c);$('cancel').onclick=()=>{confirming=false;render()}}
+ else{a.innerHTML='<button class="purchase-action" id="choose">Купить за '+money(c.price)+'</button>';$('choose').onclick=()=>{confirming=true;render()}}
+}
+async function buy(car){
+ if(busy)return;busy=true;
+ try{setGameProfile((await play('buy', {id:car.id})).profile, 'purchase');
+ go('garage');$('notice').textContent='Покупка сохранена · '+modelTitle(car.name);
+ }catch(e){await recover(e, 'market')}finally{busy=false}
+}
+const serverMode = document.querySelector('meta[name="avtodvor-mode"]')?.content;
+const navigation=['market','garage','chat','learn'];
+if(serverMode === 'telegram'){
+ $('profile').hidden = false;
+ $('vip').hidden = false;
+ $('vip').onclick = showVipDialog;
+ $('leaders').hidden = false;
+ $('leaders').parentElement.classList.add('cloud-nav');
+ $('playerMarket').hidden = false;
+ navigation.push('leaders', 'playerMarket', 'profile');
+}
+if(localTestPanel){
+ const button=document.createElement('button');
+ button.id='testPanel';
+ button.className='textbtn';
+ button.textContent='Тест-панель';
+ $('chat').parentElement.append(button);
+ navigation.push(button.id);
+}
+for(const id of navigation)$(id).onclick=()=>go(id, true);
+let telegramData = '';
+let saveCode = '';
+let premiumTestAllowed = false;
+let vipBilling = null;
+let lastGameActivity = performance.now();
+
+for (const event of ['pointerdown', 'keydown', 'scroll']) {
+  window.addEventListener(event, () => { lastGameActivity = performance.now(); }, {passive: true});
+}
+
+function tracksGameTime() {
+  return !document.hidden && performance.now() - lastGameActivity <= 120000;
+}
+const player = new URLSearchParams(location.search).get('player') ?? '1';
+
+async function serverRequest(action = null, args = {}, signal) {
+  const response = await fetch('/api/game', {
+    method: 'POST',
+    signal,
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({initData:telegramData, player, action, args, seasonNumber:state?.seasonNumber, tracking:tracksGameTime(), analytics:page==='garage'})
+  });
+  if (!response.headers.get('Content-Type')?.includes('application/json')) throw Error('Сервер временно недоступен.');
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error ?? 'Сервер временно недоступен.');
+  if (result.saveCode) saveCode = result.saveCode;
+  if (result.billing) vipBilling = result.billing;
+  const season = result.season ?? result.leaderboard?.season;
+  if (season) seasonClock = {...season, receivedAt: performance.now()};
+  if (result.profile?.premiumView) result.profile.premiumView.receivedAt = performance.now();
+  if (typeof result.canActivate === 'boolean') premiumTestAllowed = result.canActivate;
+  return result;
+}
+
+async function saved(change) {
+  return serverMode ? (await serverRequest()).profile : localSaved(change);
+}
+
+async function play(action, args) {
+  if (serverMode) return serverRequest(action, args);
+  let result;
+  const profile = await localSaved(data => { result = applyGameAction(data, action, args); });
+  return {profile, result};
+}
+
+async function recover(error, next) {
+  try {
+    setGameProfile(await saved());
+    if (next) go(next);
+    else render();
+  } catch {
+    // Оставляем на экране последнее подтверждённое состояние.
+  }
+  $('notice').textContent = error.message;
+}
+
+async function openPhotoCredits() {
+  const dialog = $('creditsDialog');
+  const body = $('creditsBody');
+  dialog.showModal();
+  dialog.scrollTop = 0;
+  if (body.querySelector('.photo-credits-list')) return;
+  body.textContent = 'Загружаем источники…';
+  try {
+    const response = await fetch('photos/credits.html?v=1.1.5');
+    if (!response.ok) throw Error();
+    const documentWithCredits = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const credits = documentWithCredits.getElementById('photoCredits');
+    if (!credits) throw Error();
+    for (const link of credits.querySelectorAll('a')) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.onclick = event => {
+        const app = window.Telegram?.WebApp;
+        if (app?.initData && app.openLink) {
+          app.openLink(link.href);
+          event.preventDefault();
+        }
+      };
+    }
+    body.replaceChildren(credits);
+  } catch {
+    body.textContent = 'Источники не загрузились. Нажми «Назад» и попробуй открыть их снова.';
+  }
+}
+$('closeCredits').onclick = () => $('creditsDialog').close();
+
+async function loadTelegram() {
+  const sdk = document.createElement('script');
+  sdk.src = 'https://telegram.org/js/telegram-web-app.js';
+  await new Promise((resolve, reject) => {
+    const fail = () => {
+      clearTimeout(timeout);
+      sdk.remove();
+      reject(Error('Не удалось загрузить Telegram. Открой игру ещё раз.'));
+    };
+    const timeout = setTimeout(fail, 7000);
+    sdk.onload = () => { clearTimeout(timeout); resolve(); };
+    sdk.onerror = fail;
+    document.head.append(sdk);
+  });
+  const app = window.Telegram?.WebApp;
+  if (!app) return;
+  telegramData = app.initData;
+  app.ready();
+  app.expand();
+  app.BackButton.onClick(() => {
+    if ($('indexCelebration').open) $('indexCelebration').close();
+    else if ($('carIndexDialog').open) $('carIndexDialog').close();
+    else if ($('rankProfileDialog').open) $('rankProfileDialog').close();
+    else if ($('vipDialog').open) $('vipDialog').close();
+    else if ($('creditsDialog').open) $('creditsDialog').close();
+    else if ($('marketPublishDialog').open) $('marketPublishDialog').close();
+    else if (selected) closeListing();
+    else go(threadId ? 'chat' : selected || buyoutChoice !== null ? page : page === 'playerMarket' ? 'garage' : 'market', true);
+  });
+  app.onEvent?.('activated', () => refreshChats(true));
+}
+
+async function loadStartingProfile() {
+  if (!serverMode) return saved();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    return (await serverRequest(null, {}, controller.signal)).profile;
+  } catch (error) {
+    if (controller.signal.aborted) throw Error('Сервер долго отвечает. Попробуй загрузить игру ещё раз.');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+$('startupRetry').onclick = () => location.reload();
+$('leaveIndexCelebration').onclick = () => $('indexCelebration').close();
+$('indexCelebration').addEventListener('close', updateTelegramBackButton);
+
+async function start() {
+  try {
+    if (serverMode === 'telegram') {
+      await loadTelegram();
+    } else if (location.protocol === 'https:' && location.hash.includes('tgWebApp')) {
+      loadTelegram().then(render, () => {});
+    }
+    if (!serverMode) {
+      db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open('autodvor-local', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('profile');
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(Error('Браузер не открыл хранилище. Разреши сохранение данных и перезапусти игру.'));
+      });
+    }
+    setGameProfile(await loadStartingProfile());
+    render();
+    if ($('vipDialog').open) renderVipDialog();
+    $('startup').hidden = true;
+    document.querySelectorAll('header[inert], main[inert]').forEach(element => element.removeAttribute('inert'));
+  } catch (error) {
+    state = null;
+    $('startupIndicator').hidden = true;
+    $('startupStatus').textContent = error.message;
+    $('startupRetry').hidden = false;
+  }
+}
+// iOS WebViews can zoom gestures even when the viewport asks them not to.
+for (const event of ['gesturestart', 'gesturechange']) {
+  document.addEventListener(event, gesture => gesture.preventDefault(), {passive:false});
+}
+start();
+window.addEventListener('focus',()=>refreshChats(true));
+window.addEventListener('pageshow',event=>{if(event.persisted)refreshChats(true)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshChats(true)});
+setInterval(()=>{if(!state)return;refreshChats();if(page==='market'&&!selected&&shownSlot!==slot())render();else tick()},1000);
+</script></body></html>

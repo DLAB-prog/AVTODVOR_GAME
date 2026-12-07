@@ -1,0 +1,13 @@
+{
+  "name": "avtodvor",
+  "version": "1.2.2",
+  "private": true,
+  "imports": {
+    "#runtime": {
+      "workerd": "cloudflare:workers",
+      "default": "./server/base.mjs"
+    }
+  },
+  "engines": {"node": ">=24"},
+  "scripts": {"start": "node server/index.mjs", "export:cloudflare": "node tools/export.mjs"}
+}

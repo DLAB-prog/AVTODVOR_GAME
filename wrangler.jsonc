@@ -1,0 +1,66 @@
+{
+  "name": "avtodvor-game-test",
+  "main": "./worker/index.mjs",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "keep_vars": true,
+  "assets": {
+    "directory": "./site",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PLAYER_PROFILES",
+        "class_name": "PlayerProfile"
+      },
+      {
+        "name": "RANKINGS",
+        "class_name": "Rankings"
+      },
+      {
+        "name": "PLAYER_MARKET",
+        "class_name": "PlayerMarket"
+      },
+      {
+        "name": "SEASONS",
+        "class_name": "Seasons"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PlayerProfile"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "Rankings"
+      ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": [
+        "PlayerMarket"
+      ]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": [
+        "Seasons"
+      ]
+    }
+  ],
+  "alias": {
+    "#runtime": "./worker/cloudflare-runtime.mjs"
+  }
+}
