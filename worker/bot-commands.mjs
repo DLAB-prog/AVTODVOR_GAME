@@ -72,7 +72,8 @@ export async function botCommand(request, env, message, call) {
         amountFormat.format(maximumSeasonReward) + ' ₽ на игрока. Стартовый баланс без наград — 100 000 ₽.',
       ...prizes,
       '⏳ /timer покажет время до вайпа. Открой «Профиль», чтобы посмотреть рейтинг и медали.',
-      '📣 Подпишись на наш канал, чтобы не пропустить новости и обновления.'
+      '📣 Подпишись на наш канал, чтобы не пропустить новости и обновления.',
+      '🎮 Автодвор — игра-симулятор. Машины, сделки и деньги в игре виртуальные.'
     ].join('\n\n'), {
       inline_keyboard: [
         [{text: 'Начать играть', web_app: {url: new URL('/', env.PUBLIC_BASE_URL || request.url).href}}],

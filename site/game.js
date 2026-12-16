@@ -800,6 +800,10 @@ function applyGameAction(data, action, args) {
     case 'removeChat':
       data.chats = data.chats.filter(chat => chat.id !== args.id || chat.status === 'open');
       return;
+    case 'claimFirstRunGuide':
+      if (data.firstRunGuideSeen) return false;
+      data.firstRunGuideSeen = true;
+      return true;
     case 'training': return finishTraining(data, args.round, args.id);
     default: throw Error('Неизвестное действие.');
   }

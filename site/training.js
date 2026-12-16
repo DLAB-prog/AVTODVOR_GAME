@@ -1,3 +1,55 @@
+const firstRunSteps = [
+  ['Найди выгодную машину', 'На «Авторынке» сравни цену объявления со средней оценкой. Если просят 90 000 ₽ при средней цене 100 000 ₽, разница в 10 000 ₽ — возможная прибыль.'],
+  ['Выставь машину на продажу', 'Открой купленную машину в гараже и укажи цену объявления. Перед публикацией игра покажет примерное время ожидания и шанс продажи.'],
+  ['Договорись с покупателем', 'Когда появится предложение, открой вкладку «Чат». Прими цену, предложи свою или откажись от сделки.'],
+  ['Следи за сезоном', 'Открой «Профиль», чтобы увидеть свой прогресс и время до конца сезона. Памятка «Как играть» всегда доступна вверху.']
+];
+
+async function showFirstRunGuide() {
+  if (state.firstRunGuideSeen) return;
+  try {
+    const {result: showGuide} = await play('claimFirstRunGuide', {}, AbortSignal.timeout(5000));
+    if (!showGuide) return;
+  } catch {
+    // A guide request failure must not stop the game from loading.
+    return;
+  }
+
+  const dialog = $('firstRunGuide');
+  const title = $('firstRunGuideTitle');
+  const previous = $('prevFirstRunGuide');
+  const next = $('nextFirstRunGuide');
+  let step = 0;
+  function showStep() {
+    const [heading, text] = firstRunSteps[step];
+    $('firstRunGuideStep').textContent = 'Шаг ' + (step + 1) + ' из ' + firstRunSteps.length;
+    title.textContent = heading;
+    $('firstRunGuideText').textContent = text;
+    previous.hidden = step === 0;
+    next.textContent = step === firstRunSteps.length - 1 ? 'Начать играть' : 'Далее';
+    if (dialog.open) title.focus();
+  }
+
+  $('skipFirstRunGuide').onclick = () => dialog.close();
+  previous.onclick = () => {
+    step--;
+    showStep();
+  };
+  next.onclick = () => {
+    if (step === firstRunSteps.length - 1) {
+      dialog.close();
+      return;
+    }
+    step++;
+    showStep();
+  };
+  dialog.addEventListener('close', updateTelegramBackButton, {once: true});
+  showStep();
+  dialog.showModal();
+  title.focus();
+  updateTelegramBackButton();
+}
+
 function drawTraining() {
   const screen = $('screen');
   if (!needsTraining(state)) {

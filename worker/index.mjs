@@ -147,10 +147,10 @@ export class PlayerProfile extends DurableObject {
         }
         game.rememberGarageIndex(profile);
         const {schema, seed, premium, gameBase, seasonNumber, seasonDeals, seasonLastSale, playedMs, carIndex,
-          indexPlatinum, indexCompletedAt, indexCelebrationPending} = profile;
+          indexPlatinum, indexCompletedAt, indexCelebrationPending, firstRunGuideSeen} = profile;
         if (premium) delete premium.exhibition;
         result = {schema, seed, premium, gameBase, seasonNumber, seasonDeals, seasonLastSale, playedMs, carIndex,
-          indexPlatinum, indexCompletedAt, indexCelebrationPending,
+          indexPlatinum, indexCompletedAt, indexCelebrationPending, firstRunGuideSeen,
           completedDeals: profile.completedDeals ?? profile.history?.length ?? 0,
           balance: startingBalance, cars: [], chats: []};
       } else if (action === 'grantCar' || action === 'grantAllCars') {
@@ -236,6 +236,7 @@ export class PlayerProfile extends DurableObject {
         indexPlatinum: !fullReset && game.hasPlatinumIndex(profile),
         indexCompletedAt: fullReset ? undefined : profile.indexCompletedAt,
         indexCelebrationPending: fullReset ? undefined : profile.indexCelebrationPending,
+        firstRunGuideSeen: profile.firstRunGuideSeen,
         playedMs: fullReset ? 0 : (profile.playedMs ?? 0),
         completedDeals: fullReset ? 0 : (profile.completedDeals ?? profile.history?.length ?? 0)
       };

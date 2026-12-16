@@ -1,7 +1,7 @@
 <!doctype html>
-<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#131b21"><title>Автодвор 1.2.2 — авторынок</title>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#131b21"><title>Автодвор 1.2.3 — авторынок</title>
 <meta name="avtodvor-mode" content="telegram">
-<link rel="stylesheet" href="style.css?v=1.2.1">
+<link rel="stylesheet" href="style.css?v=1.2.3">
 <body>
 <section id="startup" class="startup" aria-label="Запуск игры">
   <div class="startup-content">
@@ -23,6 +23,16 @@
   <div id="carIndexCards" class="car-index-cards"></div>
 </dialog>
 <dialog id="rankProfileDialog" aria-labelledby="rankProfileTitle"></dialog>
+<dialog id="firstRunGuide" aria-labelledby="firstRunGuideTitle" aria-describedby="firstRunGuideText">
+  <div id="firstRunGuideStep" class="muted" aria-live="polite"></div>
+  <h2 id="firstRunGuideTitle" tabindex="-1"></h2>
+  <p id="firstRunGuideText"></p>
+  <div class="first-run-actions">
+    <button id="skipFirstRunGuide" type="button">Пропустить</button>
+    <button id="prevFirstRunGuide" type="button" hidden>Назад</button>
+    <button id="nextFirstRunGuide" class="primary" type="button">Далее</button>
+  </div>
+</dialog>
 <dialog id="indexCelebration" aria-labelledby="indexCelebrationTitle" aria-describedby="indexCelebrationText">
   <span class="medal-icon medal-platinum" aria-hidden="true">✦</span>
   <h2 id="indexCelebrationTitle">Поздравляем!</h2>
@@ -39,7 +49,7 @@
   </div>
   <div id="creditsBody"></div>
 </dialog>
-<script src="game.js?v=1.2.2"></script><script src="trade.js?v=1.2.1"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.1.7"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.2"></script><script src="premium.js?v=1.1.7"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
+<script src="game.js?v=1.2.3"></script><script src="trade.js?v=1.2.1"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.2.3"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.2"></script><script src="premium.js?v=1.1.7"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
 'use strict';
 function photo(car){
  const filename=listingPhoto(car,state.seed);
@@ -153,7 +163,7 @@ function tick(){tickPremium();tickSeason();const clock=$('clock');if(clock){let 
 function updateTelegramBackButton() {
   const back = window.Telegram?.WebApp?.BackButton;
   if (!back) return;
-  const dialogs = ['indexCelebration', 'carIndexDialog', 'rankProfileDialog', 'vipDialog', 'creditsDialog', 'marketPublishDialog'];
+  const dialogs = ['firstRunGuide', 'indexCelebration', 'carIndexDialog', 'rankProfileDialog', 'vipDialog', 'creditsDialog', 'marketPublishDialog'];
   if (dialogs.some(id => $(id).open) || selected || page !== 'market') back.show();
   else back.hide();
 }
@@ -285,8 +295,8 @@ async function saved(change) {
   return serverMode ? (await serverRequest()).profile : localSaved(change);
 }
 
-async function play(action, args) {
-  if (serverMode) return serverRequest(action, args);
+async function play(action, args, signal) {
+  if (serverMode) return serverRequest(action, args, signal);
   let result;
   const profile = await localSaved(data => { result = applyGameAction(data, action, args); });
   return {profile, result};
@@ -354,7 +364,8 @@ async function loadTelegram() {
   app.ready();
   app.expand();
   app.BackButton.onClick(() => {
-    if ($('indexCelebration').open) $('indexCelebration').close();
+    if ($('firstRunGuide').open) $('firstRunGuide').close();
+    else if ($('indexCelebration').open) $('indexCelebration').close();
     else if ($('carIndexDialog').open) $('carIndexDialog').close();
     else if ($('rankProfileDialog').open) $('rankProfileDialog').close();
     else if ($('vipDialog').open) $('vipDialog').close();
@@ -404,6 +415,7 @@ async function start() {
     if ($('vipDialog').open) renderVipDialog();
     $('startup').hidden = true;
     document.querySelectorAll('header[inert], main[inert]').forEach(element => element.removeAttribute('inert'));
+    showFirstRunGuide();
   } catch (error) {
     state = null;
     $('startupIndicator').hidden = true;

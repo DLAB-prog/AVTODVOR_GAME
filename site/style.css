@@ -55,6 +55,20 @@ button { min-height: 44px; padding: 8px 14px; cursor: pointer; border: 0; border
 nav button { background: transparent; padding-inline: 10px; white-space: nowrap; }
 nav button[aria-pressed=true] { color: var(--positive); background: var(--active); }
 .primary { background: var(--brand); color: white; }
+#firstRunGuide {
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: clamp(16px, 4vw, 24px);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+#firstRunGuide::backdrop { background: #10181f99; }
+#firstRunGuide h2 { margin-top: 8px; }
+.first-run-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.first-run-actions .primary { margin-inline-start: auto; }
 button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 2px solid #d88a3f; outline-offset: 2px; }
 .head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 5px 16px; margin: 18px 0 10px; }
