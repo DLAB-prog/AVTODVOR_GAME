@@ -65,10 +65,29 @@ nav button[aria-pressed=true] { color: var(--positive); background: var(--active
   border: 1px solid var(--line);
   border-radius: 14px;
 }
-#firstRunGuide::backdrop { background: #10181f99; }
+#firstRunGuide::backdrop { background: #10181f60; }
 #firstRunGuide h2 { margin-top: 8px; }
 .first-run-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .first-run-actions .primary { margin-inline-start: auto; }
+#guidePractice {
+  max-width: 680px;
+  margin: 14px auto 0;
+}
+.guide-coach {
+  margin-bottom: 12px;
+  padding: clamp(12px, 3vw, 18px);
+  border: 1px solid var(--positive);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.guide-coach-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.guide-coach-top button { background: transparent; padding-inline: 8px; }
+.guide-coach h2 { margin-top: 6px; }
+.guide-coach p { margin-bottom: 0; }
+#guideActivity .first-run-actions .primary { margin-inline-start: 0; }
+@media (max-width: 480px) {
+  #guideActivity .grid { grid-template-columns: minmax(0, 1fr); }
+}
 button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 2px solid #d88a3f; outline-offset: 2px; }
 .head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 5px 16px; margin: 18px 0 10px; }

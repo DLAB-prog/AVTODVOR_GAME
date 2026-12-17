@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#131b21"><title>Автодвор 1.2.3 — авторынок</title>
 <meta name="avtodvor-mode" content="telegram">
-<link rel="stylesheet" href="style.css?v=1.2.3">
+<link rel="stylesheet" href="style.css?v=1.2.3-guide2">
 <body>
 <section id="startup" class="startup" aria-label="Запуск игры">
   <div class="startup-content">
@@ -14,7 +14,16 @@
   <p class="startup-note">Автодвор — симулятор перепродажи автомобилей. Сделки и деньги существуют только в игре.</p>
 </section>
 <header inert><div class="logo">АВТО<i>ДВОР</i></div><div class="header-actions"><button id="profile" class="header-help profile-nav" type="button" aria-label="Профиль" title="Профиль" hidden><span class="profile-icon" aria-hidden="true"></span></button><button id="learn" class="header-help" type="button">Как играть</button><button id="vip" class="vip-button" type="button" aria-haspopup="dialog" hidden>VIP</button></div><div class="wallet">Игровой баланс<strong id="cash">…</strong></div></header>
-<main inert><nav aria-label="Разделы"><button id="market">Авторынок</button><button id="garage">Гараж</button><button id="chat">Чат</button><button id="leaders" hidden>Рейтинг</button><button id="playerMarket" hidden>Рынок игроков</button></nav><div id="notice" class="notice" role="status"></div><section id="screen"></section></main>
+<main inert><nav aria-label="Разделы"><button id="market">Авторынок</button><button id="garage">Гараж</button><button id="chat">Чат</button><button id="leaders" hidden>Рейтинг</button><button id="playerMarket" hidden>Рынок игроков</button></nav><div id="notice" class="notice" role="status"></div><section id="screen"></section>
+<section id="guidePractice" aria-labelledby="guidePracticeTitle" hidden>
+  <div class="guide-coach">
+    <div class="guide-coach-top"><small id="guideProgress"></small><button id="leaveGuidePractice" type="button">Выйти из обучения</button></div>
+    <h2 id="guidePracticeTitle" tabindex="-1"></h2>
+    <p id="guideInstruction"></p>
+  </div>
+  <div id="guideActivity"></div>
+</section>
+</main>
 <dialog id="carIndexDialog" aria-labelledby="carIndexTitle">
   <div class="vip-heading">
     <h2 id="carIndexTitle">Индекс</h2>
@@ -24,13 +33,11 @@
 </dialog>
 <dialog id="rankProfileDialog" aria-labelledby="rankProfileTitle"></dialog>
 <dialog id="firstRunGuide" aria-labelledby="firstRunGuideTitle" aria-describedby="firstRunGuideText">
-  <div id="firstRunGuideStep" class="muted" aria-live="polite"></div>
-  <h2 id="firstRunGuideTitle" tabindex="-1"></h2>
-  <p id="firstRunGuideText"></p>
+  <h2 id="firstRunGuideTitle">Добро пожаловать в Автодвор!</h2>
+  <p id="firstRunGuideText">Попробуй купить и продать первую машину на учебном авторынке.</p>
   <div class="first-run-actions">
-    <button id="skipFirstRunGuide" type="button">Пропустить</button>
-    <button id="prevFirstRunGuide" type="button" hidden>Назад</button>
-    <button id="nextFirstRunGuide" class="primary" type="button">Далее</button>
+    <button id="skipFirstRunGuide" type="button">Позже</button>
+    <button id="startFirstRunGuide" class="primary" type="button" autofocus>Начать обучение</button>
   </div>
 </dialog>
 <dialog id="indexCelebration" aria-labelledby="indexCelebrationTitle" aria-describedby="indexCelebrationText">
@@ -49,7 +56,7 @@
   </div>
   <div id="creditsBody"></div>
 </dialog>
-<script src="game.js?v=1.2.3"></script><script src="trade.js?v=1.2.1"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.2.3"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.2"></script><script src="premium.js?v=1.1.7"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
+<script src="game.js?v=1.2.3"></script><script src="trade.js?v=1.2.1"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.2.3-guide2"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.2"></script><script src="premium.js?v=1.1.7"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
 'use strict';
 function photo(car){
  const filename=listingPhoto(car,state.seed);
@@ -164,7 +171,7 @@ function updateTelegramBackButton() {
   const back = window.Telegram?.WebApp?.BackButton;
   if (!back) return;
   const dialogs = ['firstRunGuide', 'indexCelebration', 'carIndexDialog', 'rankProfileDialog', 'vipDialog', 'creditsDialog', 'marketPublishDialog'];
-  if (dialogs.some(id => $(id).open) || selected || page !== 'market') back.show();
+  if (dialogs.some(id => $(id).open) || !$('guidePractice').hidden || selected || page !== 'market') back.show();
   else back.hide();
 }
 function render(){
@@ -178,7 +185,7 @@ function render(){
  const screen=$('screen');chatBadge();if(page==='profile'){drawPlayerProfile();return}if(page==='playerMarket'){drawPlayerMarket();return}if(page==='leaders'){drawLeaderboard();return}if(page==='chat'){drawChat();return}
  if(page==='training'){drawTraining();return}
  if(page==='testPanel'&&localTestPanel){drawTestPanel();return}
- if(page==='learn'){screen.innerHTML='<article class="detail"><h2>Как выбрать первую машину</h2><p>Открой объявление и сравни цену продавца со средней игровой ценой похожего автомобиля. Положительная разница показывает потенциальную прибыль.</p><div class="box">Учебный пример: продавец просит 90 000 ₽, а средняя цена — 100 000 ₽. Потенциальная прибыль составляет +10 000 ₽.</div><p>Подтверди покупку, затем открой гараж. '+(serverMode ? 'Деньги и машины сохраняются на сервере.' : 'Деньги и машины сохраняются в этом браузере.')+' В гараже можно выставить автомобиль на продажу. Прогноз ожидания первого покупателя виден при выборе цены продажи. Выбери «Согласен» или введи встречную цену.</p><p><button id="soundToggle" type="button" aria-label="Звуки игры" aria-pressed="false">Звуки игры</button></p><p><button id="openCredits" type="button">Источники фотографий</button></p><button id="back">Открыть рынок</button></article>';gameSound.bindToggle($('soundToggle'));$('openCredits').onclick=openPhotoCredits;$('back').onclick=()=>go('market');return}
+ if(page==='learn'){screen.innerHTML='<article class="detail"><h1>Как играть</h1><p><button id="replayGuide" class="primary" type="button">Пройти обучение</button></p><h2>Как выбрать первую машину</h2><p>Открой объявление и сравни цену продавца со средней игровой ценой похожего автомобиля. Положительная разница показывает потенциальную прибыль.</p><div class="box">Учебный пример: продавец просит 90 000 ₽, а средняя цена — 100 000 ₽. Потенциальная прибыль составляет +10 000 ₽.</div><p>Подтверди покупку, затем открой гараж. '+(serverMode ? 'Деньги и машины сохраняются на сервере.' : 'Деньги и машины сохраняются в этом браузере.')+' В гараже можно выставить автомобиль на продажу. Прогноз ожидания первого покупателя виден при выборе цены продажи. Выбери «Согласен» или введи встречную цену.</p><p><button id="soundToggle" type="button" aria-label="Звуки игры" aria-pressed="false">Звуки игры</button></p><p><button id="openCredits" type="button">Источники фотографий</button></p><button id="back">Открыть рынок</button></article>';$('replayGuide').onclick=startGuidePractice;gameSound.bindToggle($('soundToggle'));$('openCredits').onclick=openPhotoCredits;$('back').onclick=()=>go('market');return}
  if(!selected){shownSlot=slot();const cars=page==='garage'?state.cars:available().filter(car=>car.band===marketBand);screen.innerHTML='<div class="head"><h1>'+(page==='garage'?'Мой гараж':'Авторынок')+'</h1><small>'+(page==='garage'?'В собственности · '+cars.length:'Объявлений · '+cars.length+' &nbsp; / &nbsp; Обновление через <b class="clock" id="clock"></b>')+'</small></div>';
  if(page==='garage' && serverMode){
   screen.querySelector('.head').insertAdjacentHTML('beforeend','<button id="refreshGarage">Обновить</button>');
@@ -371,6 +378,7 @@ async function loadTelegram() {
     else if ($('vipDialog').open) $('vipDialog').close();
     else if ($('creditsDialog').open) $('creditsDialog').close();
     else if ($('marketPublishDialog').open) $('marketPublishDialog').close();
+    else if (!$('guidePractice').hidden) finishGuidePractice();
     else if (selected) closeListing();
     else go(threadId ? 'chat' : selected || buyoutChoice !== null ? page : page === 'playerMarket' ? 'garage' : 'market', true);
   });
