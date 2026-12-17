@@ -147,10 +147,10 @@ export class PlayerProfile extends DurableObject {
         }
         game.rememberGarageIndex(profile);
         const {schema, seed, premium, gameBase, seasonNumber, seasonDeals, seasonLastSale, playedMs, carIndex,
-          indexPlatinum, indexCompletedAt, indexCelebrationPending, firstRunGuideSeen} = profile;
+          indexPlatinum, indexCompletedAt, indexCelebrationPending} = profile;
         if (premium) delete premium.exhibition;
         result = {schema, seed, premium, gameBase, seasonNumber, seasonDeals, seasonLastSale, playedMs, carIndex,
-          indexPlatinum, indexCompletedAt, indexCelebrationPending, firstRunGuideSeen,
+          indexPlatinum, indexCompletedAt, indexCelebrationPending,
           completedDeals: profile.completedDeals ?? profile.history?.length ?? 0,
           balance: startingBalance, cars: [], chats: []};
       } else if (action === 'grantCar' || action === 'grantAllCars') {
@@ -236,7 +236,8 @@ export class PlayerProfile extends DurableObject {
         indexPlatinum: !fullReset && game.hasPlatinumIndex(profile),
         indexCompletedAt: fullReset ? undefined : profile.indexCompletedAt,
         indexCelebrationPending: fullReset ? undefined : profile.indexCelebrationPending,
-        firstRunGuideSeen: profile.firstRunGuideSeen,
+        firstRunGuideSeen: fullReset ? undefined : profile.firstRunGuideSeen,
+        firstRunGuideGameBase: fullReset ? undefined : profile.firstRunGuideGameBase,
         playedMs: fullReset ? 0 : (profile.playedMs ?? 0),
         completedDeals: fullReset ? 0 : (profile.completedDeals ?? profile.history?.length ?? 0)
       };
@@ -306,6 +307,12 @@ export class PlayerProfile extends DurableObject {
       };
       profile.seasonNumber = seasonNumber;
       profile.gameBase = gameBase;
+      // У старых отметок нет номера игры. После полного сброса даём показать приглашение заново.
+      const staleGuide = profile.firstRunGuideSeen && (profile.firstRunGuideGameBase ?? 1) !== gameBase;
+      if (staleGuide) {
+        delete profile.firstRunGuideSeen;
+        delete profile.firstRunGuideGameBase;
+      }
       const now = Date.now();
       const exhibitionUpdated = settleExhibition(profile, now);
       const arrived = syncChats(profile);
@@ -320,6 +327,7 @@ export class PlayerProfile extends DurableObject {
           result = premiumActions.has(action)
             ? applyPremiumAction(profile, action, args, canActivate, now)
             : applyGameAction(profile, action, args);
+          if (action === 'claimFirstRunGuide' && result === true) profile.firstRunGuideGameBase = gameBase;
           if (action === 'reply' && profile.completedDeals > before) {
             profile.seasonDeals = (profile.seasonDeals ?? 0) + 1;
             profile.seasonLastSale = now;
@@ -334,7 +342,7 @@ export class PlayerProfile extends DurableObject {
         profile.lastPlaySample = now;
       }
       const indexUpdated = action !== null && game.rememberGarageIndex(profile);
-      if (!row || arrived || exhibitionUpdated || indexRestored || indexUpdated || action !== null || tracking) {
+      if (!row || staleGuide || arrived || exhibitionUpdated || indexRestored || indexUpdated || action !== null || tracking) {
         this.storage.sql.exec(
           'INSERT INTO profile VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data',
           JSON.stringify(profile)
