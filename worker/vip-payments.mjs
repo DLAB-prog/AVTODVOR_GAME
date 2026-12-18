@@ -74,11 +74,12 @@ export async function vipWebhook(request, env) {
   const checkout = update.pre_checkout_query;
   const paid = update.message?.successful_payment;
   const refund = update.message?.refunded_payment;
-  const user = checkout?.from ?? update.message?.from;
-  if (!Number.isSafeInteger(user?.id) || user.id < 1) return new Response(null, {status: 204});
+  const chat = update.message?.chat;
+  const userId = checkout?.from?.id ?? (refund && chat?.type === 'private' ? chat.id : update.message?.from?.id);
+  if (!Number.isSafeInteger(userId) || userId < 1) return new Response(null, {status: 204});
 
   if (checkout) {
-    const player = env.PLAYER_PROFILES.get(await resolveProfileId(env, 'telegram:' + user.id));
+    const player = env.PLAYER_PROFILES.get(await resolveProfileId(env, 'telegram:' + userId));
     const result = paymentConfig(env).enabled && validInvoice(checkout) && checkout.total_amount === vipPrice
       ? await player.reserveVipOrder(checkout.invoice_payload, checkout.id)
       : {error: 'Счёт устарел или имеет неверную сумму. Открой «Гараж Плюс».'};
@@ -92,7 +93,7 @@ export async function vipWebhook(request, env) {
     if (typeof payment.telegram_payment_charge_id !== 'string' || !Number.isSafeInteger(update.message.date)) {
       return new Response(null, {status: 400});
     }
-    const key = await resolveProfileId(env, 'telegram:' + user.id);
+    const key = await resolveProfileId(env, 'telegram:' + userId);
     const player = env.PLAYER_PROFILES.get(key);
     const recurring = payment.invoice_payload.startsWith('vip3_');
     const subscriptionUntil = paid?.subscription_expiration_date;
@@ -101,13 +102,16 @@ export async function vipWebhook(request, env) {
         subscriptionUntil > update.message.date + vipPeriodSeconds + 86400)) {
       return new Response(null, {status: 400});
     }
-    await player.applyVipReceipt(payment.invoice_payload, payment.telegram_payment_charge_id,
-      update.message.date * 1000, Boolean(refund), recurring && paid ? {
-        until: subscriptionUntil * 1000, first: paid.is_first_recurring === true, userId: user.id
-      } : null);
-    await env.SEASONS.getByName('biweekly').scheduleVipCheck(key.toString(), await player.nextVipCheck());
+    const seasons = env.SEASONS.getByName('biweekly');
+    const eventTime = update.message.date * 1000;
+    if (refund) {
+      await seasons.finishVipRefund(key.toString(), payment.invoice_payload, payment.telegram_payment_charge_id, eventTime, userId);
+    } else {
+      await player.applyVipReceipt(payment.invoice_payload, payment.telegram_payment_charge_id, eventTime, false,
+        recurring ? {until: subscriptionUntil * 1000, first: paid.is_first_recurring === true, userId} : null);
+      await seasons.scheduleVipCheck(key.toString());
+    }
   } else if (/^\/(paysupport|support|terms)(?:@\w+)?$/.test(update.message?.text ?? '')) {
-    const chat = update.message.chat;
     const supportUrl = paymentConfig(env).supportUrl;
     if (chat?.type === 'private' && supportUrl) {
       const terms = update.message.text.startsWith('/terms');

@@ -4,7 +4,8 @@ import {DurableObject} from '#runtime';
 import game from '../site/game.js';
 import telegram from './telegram.js';
 import {playerCode} from './player-id.mjs';
-import {paymentConfig, pendingVipCheckoutError, readyOrder, telegramCall, vipDays, vipInvoiceLifetime, vipPeriodSeconds, vipPrice, vipRenewalGrace, vipWebhook} from './vip-payments.mjs';
+import {paymentConfig, pendingVipCheckoutError, readyOrder, telegramCall, vipDays, vipInvoiceLifetime, vipPeriodSeconds, vipPrice, vipWebhook} from './vip-payments.mjs';
+import {closeRefundedSubscription, initVipAccess, priorVipCheckout, recordVipAccess, subscriptionCheck, subscriptionEnd, subscriptions, updatePaidSubscription} from './vip-access.mjs';
 import {settleExhibition, applyPremiumAction, premiumStatus} from './premium.mjs';
 import {changeMarketProfile, initMarketJournal} from './market-player.mjs';
 export {PlayerMarket} from './player-market.mjs';
@@ -50,7 +51,8 @@ export class PlayerProfile extends DurableObject {
         state TEXT NOT NULL,
         link TEXT,
         checkout TEXT,
-        charge TEXT UNIQUE
+        charge TEXT UNIQUE,
+        reserved_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS vip_renewals (
         id TEXT PRIMARY KEY, order_id TEXT NOT NULL, charge TEXT NOT NULL UNIQUE,
@@ -58,6 +60,10 @@ export class PlayerProfile extends DurableObject {
       );
     `);
     initMarketJournal(this.storage.sql);
+    initVipAccess(this.storage.sql);
+    if (!this.storage.sql.exec('PRAGMA table_info(vip_orders)').toArray().some(col => col.name === 'reserved_at')) {
+      this.storage.sql.exec('ALTER TABLE vip_orders ADD COLUMN reserved_at INTEGER');
+    }
     const columns = this.storage.sql.exec('PRAGMA table_info(ranking_sync)').toArray();
     if (!columns.some(column => column.name === 'deals')) {
       this.storage.sql.exec('ALTER TABLE ranking_sync ADD COLUMN deals INTEGER NOT NULL DEFAULT 0');
@@ -73,9 +79,9 @@ export class PlayerProfile extends DurableObject {
     }
   }
 
-  marketAccess() {
-    const row = this.storage.sql.exec('SELECT data FROM profile WHERE id = 1').toArray()[0];
-    return Boolean(row && JSON.parse(row.data).premium?.until > Date.now());
+  marketCoverage() {
+    const premium = this.savedPremium();
+    return {starts: premium?.accessStarted ?? 0, until: premium?.until ?? 0};
   }
 
   async marketChange(method, data) {
@@ -100,10 +106,7 @@ export class PlayerProfile extends DurableObject {
       const premium = JSON.parse(row.data).premium;
       const now = Date.now();
       if (premium?.until > now) return {error: 'VIP уже активен.'};
-      if (premium?.subscription && premium.subscription.renewal !== 'off') {
-        return {error: 'Проверяем прошлое автопродление. Подожди немного или отключи его в Telegram перед новой покупкой.'};
-      }
-      const pending = pendingVipCheckoutError(this.storage.sql, now);
+      const pending = pendingVipCheckoutError(this.storage.sql, now) ?? priorVipCheckout(premium, autoRenew, now);
       return pending ? {error: pending} : readyOrder(this.storage.sql, now, autoRenew);
     });
   }
@@ -124,12 +127,13 @@ export class PlayerProfile extends DurableObject {
       if (pending) return {error: pending};
       const row = sql.exec('SELECT data FROM profile WHERE id = 1').toArray()[0];
       const premium = row ? JSON.parse(row.data).premium : null;
-      if (order.state !== 'open' || !row || premium?.until > now ||
-          (premium?.subscription && premium.subscription.renewal !== 'off')) {
+      if (order.state !== 'open' || !row || premium?.until > now) {
         return {error: 'Счёт недоступен. Проверь статус VIP в «Гараж Плюс».'};
       }
-      sql.exec("UPDATE vip_orders SET state = 'reserved', checkout = ?, expires = ? WHERE id = ?",
-        checkout, now + vipInvoiceLifetime, orderId);
+      const prior = priorVipCheckout(premium, orderId.startsWith('vip3_'), now);
+      if (prior) return {error: prior};
+      sql.exec("UPDATE vip_orders SET state = 'reserved', checkout = ?, expires = ?, reserved_at = ? WHERE id = ?",
+        checkout, now + vipInvoiceLifetime, now, orderId);
       return {};
     });
   }
@@ -203,54 +207,94 @@ export class PlayerProfile extends DurableObject {
     return {balance: updated.balance, granted: updated.granted};
   }
 
-  applyVipReceipt(orderId, charge, paidAt, refunded, recurring = null) {
+  applyVipReceipt(orderId, charge, paidAt, refunded, recurring = null, refundUserId = null) {
     const sql = this.storage.sql;
     return this.storage.transactionSync(() => {
-      const order = sql.exec('SELECT state, charge FROM vip_orders WHERE id = ?', orderId).toArray()[0];
+      const order = sql.exec('SELECT state, charge, expires, reserved_at FROM vip_orders WHERE id = ?', orderId).toArray()[0];
       if (!order) return;
       const row = sql.exec('SELECT data FROM profile WHERE id = 1').toArray()[0];
       if (!row) throw Error('Profile not found');
       const profile = JSON.parse(row.data);
-      const premium = profile.premium;
+      const premium = profile.premium ?? {};
       const isSubscription = orderId.startsWith('vip3_');
       const knownRenewal = sql.exec('SELECT order_id, refunded FROM vip_renewals WHERE charge = ?', charge).toArray()[0];
       if ((knownRenewal && knownRenewal.order_id !== orderId) ||
           sql.exec('SELECT id FROM vip_orders WHERE charge = ? AND id != ?', charge, orderId).toArray().length) return;
 
+      for (const sub of subscriptions(premium)) {
+        sub.orderId ??= premium.paidOrder;
+        sub.until ??= premium.until;
+      }
+
+      let originalRefunded = false;
       if (refunded) {
-        if ((order.charge === charge && order.state === 'paid') ||
-            (!order.charge && order.state === 'reserved')) {
+        if (!['reserved', 'paid', 'refunded'].includes(order.state) || knownRenewal?.refunded ||
+            (order.state === 'refunded' && order.charge === charge)) return;
+        if (order.charge === charge || (!isSubscription && !order.charge)) {
           sql.exec("UPDATE vip_orders SET state = 'refunded', charge = ? WHERE id = ?", charge, orderId);
-        } else if (isSubscription && order.charge !== charge && ['paid', 'refunded'].includes(order.state)) {
-          if (knownRenewal?.refunded) return;
+        } else if (isSubscription) {
           if (knownRenewal) sql.exec('UPDATE vip_renewals SET refunded = 1 WHERE charge = ?', charge);
           else sql.exec('INSERT INTO vip_renewals VALUES (?, ?, ?, ?, 1)', 'vip3r_' + crypto.randomUUID(), orderId, charge, paidAt);
         } else {
           return;
         }
-        if (premium?.paidOrder !== orderId || (premium.paidCharge ?? order.charge) !== charge) return;
-        settleExhibition(profile, paidAt);
-        premium.until = Math.min(premium.until, paidAt);
-        delete premium.exhibition;
-        if (premium.subscription && premium.subscription.renewal !== 'off') premium.subscription.cancelRequested = true;
-      } else {
-        if (isSubscription !== Boolean(recurring) || knownRenewal) return;
-        if (isSubscription && !recurring.first) {
-          if (!['paid', 'refunded'].includes(order.state) || !order.charge || order.charge === charge) return;
-          sql.exec('INSERT INTO vip_renewals VALUES (?, ?, ?, ?, 0)', 'vip3r_' + crypto.randomUUID(), orderId, charge, paidAt);
-          if (premium?.paidOrder !== orderId || recurring.until <= premium.until) return;
-        } else {
-          if (order.state !== 'reserved' || order.charge) return;
-          sql.exec("UPDATE vip_orders SET state = 'paid', charge = ? WHERE id = ?", charge, orderId);
+        if (isSubscription && Number.isSafeInteger(refundUserId)) {
+          // A refund carries a payment ID but does not say whether it was the first or a renewal.
+          closeRefundedSubscription(premium, orderId, order.charge, refundUserId);
         }
-        settleExhibition(profile, paidAt);
-        const until = recurring?.until ?? Math.max(premium?.until ?? 0, paidAt) + vipDays * 86400000;
-        const subscription = !recurring ? undefined : recurring.first
-          ? {charge, userId: recurring.userId, renewal: 'on'}
-          : premium.subscription;
-        if (subscription?.renewal === 'telegram') subscription.renewal = 'on';
-        profile.premium = {...premium, until, paidOrder: orderId, paidCharge: charge, subscription};
+      } else {
+        if (isSubscription !== Boolean(recurring)) return;
+        if (recurring && !recurring.first) {
+          if (knownRenewal || !['reserved', 'paid', 'refunded'].includes(order.state) || order.charge === charge) return;
+          sql.exec('INSERT INTO vip_renewals VALUES (?, ?, ?, ?, 0)', 'vip3r_' + crypto.randomUUID(), orderId, charge, paidAt);
+        } else {
+          if (knownRenewal && !knownRenewal.refunded) return;
+          const previous = subscriptions(premium).find(sub => sub.orderId === orderId);
+          // Earlier builds could store a renewal's refund as the first charge before its receipt arrived.
+          const misidentifiedOriginal = recurring?.first && order.state === 'refunded' && order.charge !== charge &&
+            previous?.endedByRefund && previous.until === 0;
+          if (!misidentifiedOriginal && (order.state !== 'reserved' || order.charge)) return;
+          if (misidentifiedOriginal) {
+            sql.exec(`
+              INSERT INTO vip_renewals VALUES (?, ?, ?, ?, 1)
+              ON CONFLICT(charge) DO UPDATE SET refunded = 1
+            `, 'vip3r_' + crypto.randomUUID(), orderId, order.charge, paidAt);
+          }
+          originalRefunded = knownRenewal?.refunded === 1;
+          if (originalRefunded) sql.exec('DELETE FROM vip_renewals WHERE charge = ?', charge);
+          sql.exec('UPDATE vip_orders SET state = ?, charge = ?, expires = ? WHERE id = ?',
+            originalRefunded ? 'refunded' : 'paid', charge, paidAt, orderId);
+        }
       }
+
+      // Settle exhibition time against the old entitlement before applying the receipt.
+      settleExhibition(profile, paidAt);
+      if (!originalRefunded) recordVipAccess(sql, premium, charge, paidAt, refunded, recurring);
+      if (recurring?.first) {
+        const later = sql.exec(`
+          SELECT MAX(a.ends) AS ends FROM vip_renewals r JOIN vip_access a ON a.charge = r.charge
+          WHERE r.order_id = ? AND r.refunded = 0
+        `, orderId).one().ends;
+        const until = Math.max(recurring.until, later ?? 0);
+        const hadRefund = originalRefunded || subscriptions(premium).some(sub => sub.orderId === orderId && sub.endedByRefund);
+        if (hadRefund) {
+          closeRefundedSubscription(premium, orderId, charge, recurring.userId).until = until;
+        } else {
+          const newerCheckout = sql.exec(`
+            SELECT 1 FROM vip_orders WHERE id != ? AND state IN ('paid', 'reserved')
+            AND COALESCE(reserved_at, expires) > ? LIMIT 1
+          `, orderId, order.reserved_at ?? order.expires - vipInvoiceLifetime).toArray().length > 0;
+          updatePaidSubscription(premium, orderId, charge, {...recurring, until}, newerCheckout);
+        }
+      } else if (recurring && order.charge) {
+        updatePaidSubscription(premium, orderId, order.charge, recurring);
+      }
+      if (!refunded && !originalRefunded) {
+        premium.paidOrder = orderId;
+        premium.paidCharge = charge;
+      }
+      if (premium.until <= Date.now()) delete premium.exhibition;
+      profile.premium = premium;
       sql.exec('UPDATE profile SET data = ? WHERE id = 1', JSON.stringify(profile));
     });
   }
@@ -261,39 +305,92 @@ export class PlayerProfile extends DurableObject {
   }
 
   nextVipCheck() {
-    return this.vipCheckTime(this.savedPremium());
+    const premium = this.savedPremium();
+    const due = Math.min(...subscriptions(premium).map(sub => subscriptionCheck(sub, premium)));
+    return Number.isFinite(due) ? due : null;
   }
 
-  vipCheckTime(premium) {
-    if (!premium?.subscription || premium.subscription.renewal === 'off') return null;
-    return premium.subscription.cancelRequested ? Date.now() : premium.until + vipRenewalGrace;
+  async cancelRefundedVipRenewal(orderId) {
+    const sub = subscriptions(this.savedPremium()).find(item => item.orderId === orderId && item.endedByRefund);
+    if (!sub) return null;
+    if (!sub.charge) return 'awaiting-original';
+    if (!sub.cancelRequested) return 'off';
+    const result = await this.editVipSubscription(sub, 'cancel');
+    return result.error ? 'pending' : 'off';
   }
 
-  async changeVipRenewal(userId, enabled, expiredOnly = false) {
-    if (changingVipRenewal.has(this.profileKey)) return {error: 'Изменение продления уже обрабатывается.'};
+  async changeVipRenewal(userId, enabled) {
     const premium = this.savedPremium();
     const sub = premium?.subscription;
     if (!sub || sub.userId !== userId) return {error: 'Сначала оформи VIP с автопродлением.'};
-    if (enabled && (premium.until <= Date.now() || sub.cancelRequested)) return {error: 'Срок подписки уже истёк.'};
-    if (expiredOnly && this.vipCheckTime(premium) > Date.now()) return {};
-    if ((!enabled && sub.renewal === 'off') || (enabled && sub.renewal !== 'off')) return {};
+    if (enabled && sub.endedByRefund) return {error: 'Эта подписка отменена после возврата Stars.'};
+    if (!sub.charge) return {error: 'Ждём сведений о первом платеже от Telegram.'};
+    if (enabled && (subscriptionEnd(sub, premium) <= Date.now() || sub.cancelRequested)) {
+      return {error: 'Срок подписки уже истёк.'};
+    }
+    if (enabled && sub.renewal !== 'off') return {};
+    return this.editVipSubscription(sub, enabled ? 'allow' : 'manual');
+  }
+
+  updateVipSubscription(charge, update) {
+    const sql = this.storage.sql;
+    return this.storage.transactionSync(() => {
+      const profile = JSON.parse(sql.exec('SELECT data FROM profile WHERE id = 1').one().data);
+      const sub = subscriptions(profile.premium).find(item => item.charge === charge);
+      if (!sub) return {};
+      const result = update(sub, profile.premium);
+      sql.exec('UPDATE profile SET data = ? WHERE id = 1', JSON.stringify(profile));
+      return result ?? {};
+    });
+  }
+
+  async editVipSubscription(target, action) {
+    if (changingVipRenewal.has(this.profileKey)) return {error: 'Изменение продления уже обрабатывается.'};
+    const premium = this.savedPremium();
+    const sub = subscriptions(premium).find(item => item.charge === target.charge);
+    if (!sub) return {};
+    const expiry = subscriptionEnd(sub, premium);
+    const allow = action === 'allow' || action === 'restore';
+    const alreadyOff = sub.renewal === 'off';
+    if (action === 'expire' && subscriptionCheck(sub, premium) > Date.now()) return {};
+    if (action === 'restore' && (expiry <= Date.now() || sub.cancelRequested)) action = 'forget';
 
     changingVipRenewal.add(this.profileKey);
     try {
-      const ok = await telegramCall(this.env.TELEGRAM_BOT_TOKEN, 'editUserStarSubscription', {
-        user_id: userId, telegram_payment_charge_id: sub.charge, is_canceled: !enabled
+      if (action !== 'forget' && (allow || !alreadyOff || sub.cancelRequested || sub.allowPending)) {
+        if (allow) {
+          // Persist the in-flight provider change so a refund can require cancellation even while the toggle is still off.
+          this.updateVipSubscription(sub.charge, current => { current.allowPending = true; });
+        }
+        const ok = await telegramCall(this.env.TELEGRAM_BOT_TOKEN, 'editUserStarSubscription', {
+          user_id: sub.userId, telegram_payment_charge_id: sub.charge, is_canceled: !allow
+        });
+        if (ok !== true) throw Error();
+      }
+      return this.updateVipSubscription(sub.charge, (current, latestPremium) => {
+        delete current.restorePending;
+        if (action === 'forget') return;
+        delete current.allowPending;
+        if (current.endedByRefund) {
+          current.renewal = 'off';
+          delete current.autoCancelled;
+          if (allow) {
+            current.cancelRequested = true;
+            return {error: 'Эта подписка отменена после возврата Stars.'};
+          }
+          delete current.cancelRequested;
+        } else if (action === 'expire') {
+          current.renewal = 'off';
+          current.autoCancelled = true;
+          if (!current.cancelRequested && subscriptionEnd(current, latestPremium) > expiry) {
+            current.restorePending = true;
+          }
+        } else {
+          current.renewal = allow ? 'telegram' : 'off';
+          delete current.autoCancelled;
+          if (!allow) delete current.cancelRequested;
+        }
       });
-      if (ok !== true) throw Error();
-      const sql = this.storage.sql;
-      this.storage.transactionSync(() => {
-        const profile = JSON.parse(sql.exec('SELECT data FROM profile WHERE id = 1').one().data);
-        const current = profile.premium?.subscription;
-        if (current?.charge !== sub.charge) return;
-        current.renewal = enabled ? 'telegram' : 'off';
-        if (!enabled) delete current.cancelRequested;
-        sql.exec('UPDATE profile SET data = ? WHERE id = 1', JSON.stringify(profile));
-      });
-      return {};
     } catch {
       return {error: 'Telegram не подтвердил изменение автопродления. Проверь подписку в Telegram или попробуй позже.'};
     } finally {
@@ -303,10 +400,15 @@ export class PlayerProfile extends DurableObject {
 
   async checkVipRenewal() {
     const premium = this.savedPremium();
-    const due = this.vipCheckTime(premium);
-    if (due === null || due > Date.now()) return due;
-    const result = await this.changeVipRenewal(premium.subscription.userId, false, true);
-    return result.error ? Date.now() + 60 * 60000 : this.vipCheckTime(this.savedPremium());
+    const now = Date.now();
+    const due = subscriptions(premium).filter(sub => subscriptionCheck(sub, premium, now) <= now);
+    let retryAt = null;
+    for (const sub of due) {
+      const action = sub.cancelRequested ? 'cancel' : sub.restorePending ? 'restore' : 'expire';
+      const result = await this.editVipSubscription(sub, action);
+      if (result.error) retryAt = Math.min(retryAt ?? Infinity, Date.now() + (sub.endedByRefund ? 60000 : 3600000));
+    }
+    return {retryAt};
   }
 
   prepareSeason(number, balance, gameBase = 1) {
@@ -444,7 +546,7 @@ export class PlayerProfile extends DurableObject {
     const premiumView = premiumStatus(profile);
     const analytics = includeAnalytics && premiumView.active ? game.seasonTradeAnalytics(profile) : undefined;
     const {tradeAnalytics, premium, ...visibleProfile} = profile;
-    const {subscription, paidCharge, ...publicPremium} = premium ?? {};
+    const {subscription, otherSubscriptions, vipLedger, accessStarted, paidCharge, ...publicPremium} = premium ?? {};
     return {profile: {...visibleProfile, premium: premium ? publicPremium : undefined, premiumView, seasonAnalytics: analytics}, result};
   }
 
@@ -541,9 +643,8 @@ async function gameRequest(request, env) {
     if (typeof args.enabled !== 'boolean') return json(400, {error: 'Укажи, включать ли автопродление.'});
     const player = env.PLAYER_PROFILES.get(objectId);
     const result = await player.changeVipRenewal(Number(verified.id.slice(9)), args.enabled);
-    if (result.error) return json(409, result);
-    await env.SEASONS.getByName('biweekly').scheduleVipCheck(objectId.toString(), await player.nextVipCheck());
-    return json(200, result);
+    await env.SEASONS.getByName('biweekly').scheduleVipCheck(objectId.toString());
+    return json(result.error ? 409 : 200, result);
   }
   if (action === 'vipInvoice') {
     if (!billing.enabled) return json(503, {error: 'Оплата VIP ещё не подключена.'});

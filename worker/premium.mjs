@@ -1,4 +1,5 @@
 import game from '../site/game.js';
+import {priorVipCheckout, subscriptionEnd} from './vip-access.mjs';
 
 const day = 86400000;
 const hour = 3600000;
@@ -49,7 +50,7 @@ export function applyPremiumAction(data, action, args, canActivate, now = Date.n
     if (!canActivate) throw Error('Тест подписки для этого профиля пока закрыт.');
     if (data.premium?.testStarted) throw Error('Пробный доступ уже использован.');
     if (data.premium?.until > now) throw Error('У тебя уже есть активный доступ.');
-    data.premium = {...data.premium, testStarted: now, until: now + 7 * day};
+    data.premium = {...data.premium, testStarted: now, accessStarted: now, until: now + 7 * day};
     return 'Пробный доступ открыт на 7 дней.';
   }
   const premium = data.premium;
@@ -85,15 +86,22 @@ export function applyPremiumAction(data, action, args, canActivate, now = Date.n
 
 export function premiumStatus(data, now = Date.now()) {
   const premium = data.premium;
+  const sub = premium?.subscription;
   return {
     active: premium?.until > now,
     checkedAt: now,
     until: premium?.until ?? 0,
     testUsed: Boolean(premium?.testStarted),
     paid: Boolean(premium?.paidOrder),
-    renewal: premium?.subscription?.renewal ?? null,
-    renewalPending: Boolean(premium?.subscription?.cancelRequested ||
-      premium?.subscription && premium.subscription.renewal !== 'off' && premium.until <= now),
+    renewal: sub?.renewal ?? null,
+    renewalCanEnable: Boolean(sub && subscriptionEnd(sub, premium) > now && !sub.cancelRequested && !sub.endedByRefund),
+    renewalRefundPending: Boolean(sub?.endedByRefund && sub.cancelRequested),
+    renewalAwaitingFirst: Boolean(sub?.endedByRefund && !sub.charge),
+    renewalPending: Boolean(sub?.cancelRequested ||
+      sub && sub.renewal !== 'off' && subscriptionEnd(sub, premium) <= now),
+    renewalRestorePending: Boolean(sub?.restorePending),
+    oneTimeAvailable: !priorVipCheckout(premium, false, now),
+    recurringAvailable: !priorVipCheckout(premium, true, now),
     carId: premium?.exhibition?.carId ?? null,
     nextHour: premium?.exhibition ? premium.exhibition.through + hour : null,
     hoursUsed: usedToday(premium?.exhibitionQuota, now),

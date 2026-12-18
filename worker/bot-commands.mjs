@@ -253,8 +253,9 @@ export async function botCommand(request, env, message, call) {
   const amount = order.id.startsWith('vip1_') ? 99 : 40;
   if (!orderId) {
     const key = confirmation(env, owner, command, code, order.id);
-    await reply('Последний подходящий платёж ' + code + ' — ' + amount + ' ⭐. Звёзды вернутся покупателю. ' +
-      'Для подтверждения отправь в течение 5 минут:\n' + command + ' ' + code + ' ' + order.id + ' ' + key);
+    const cancel = order.orderId.startsWith('vip3_') ? ' Бот также отменит автопродление этой подписки.' : '';
+    await reply('Последний подходящий платёж ' + code + ' — ' + amount + ' ⭐. Звёзды вернутся покупателю.' + cancel +
+      ' Для подтверждения отправь в течение 5 минут:\n' + command + ' ' + code + ' ' + order.id + ' ' + key);
     return;
   }
   const buyer = await findTelegramBuyer(env, call, profileId, order.charge);
@@ -272,7 +273,12 @@ export async function botCommand(request, env, message, call) {
     await reply('Telegram не подтвердил возврат. Проверь историю операций перед повтором.');
     return;
   }
-  await player.applyVipReceipt(order.orderId, order.charge, Date.now(), true);
-  await env.SEASONS.getByName('biweekly').scheduleVipCheck(profileId, await player.nextVipCheck());
-  await reply('Возврат подтверждён: ' + amount + ' ⭐ отправлены на аккаунт покупателя.');
+  const renewal = await env.SEASONS.getByName('biweekly')
+    .finishVipRefund(profileId, order.orderId, order.charge, Date.now(), buyer);
+  const cancellation = {
+    off: ' Автопродление отменено в Telegram.',
+    pending: ' Telegram пока не подтвердил отмену автопродления. Бот повторит запрос автоматически.',
+    'awaiting-original': ' Бот запросит отмену автопродления, когда Telegram пришлёт сведения о первом платеже.'
+  };
+  await reply('Возврат подтверждён: ' + amount + ' ⭐ отправлены на аккаунт покупателя.' + (cancellation[renewal] ?? ''));
 }

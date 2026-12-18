@@ -2,6 +2,11 @@ import {migrationRows} from './migration.mjs';
 import {DurableObject} from '#runtime';
 import game from '../site/game.js';
 
+function liveListingEnd(row, {starts, until}) {
+  if (row.until == null) return null;
+  return starts <= row.created ? until : Math.min(row.until, starts);
+}
+
 export class PlayerMarket extends DurableObject {
   migrationRows(table, offset) {
     return migrationRows(this.storage, 'PLAYER_MARKET', table, offset);
@@ -58,13 +63,32 @@ export class PlayerMarket extends DurableObject {
   }
 
   async list(player) {
-    const access = await this.profile(player).marketAccess();
-    const rows = this.sql.exec(`
-      SELECT id, seller, price, state, car, until FROM listings
-      WHERE state IN ('open','buying','listing','cancelling')
-        AND (seller = ? OR (state = 'open' AND until > ? AND ? = 1))
-      ORDER BY (seller = ?) DESC, created DESC LIMIT 50
-    `, player, Date.now(), access ? 1 : 0, player).toArray();
+    const ownCoverage = await this.profile(player).marketCoverage();
+    const buyerUntil = ownCoverage.until;
+    const access = buyerUntil > Date.now();
+    const bySeller = new Map([[player, ownCoverage]]);
+    const rows = [];
+    const size = 50;
+    for (let offset = 0; rows.length < size; offset += size) {
+      const candidates = this.sql.exec(`
+        SELECT id, seller, price, state, car, until, created FROM listings
+        WHERE state IN ('open','buying','listing','cancelling')
+          AND (seller = ? OR (state = 'open' AND ? = 1))
+        ORDER BY (seller = ?) DESC, created DESC, id LIMIT ? OFFSET ?
+      `, player, access ? 1 : 0, player, size, offset).toArray();
+      const others = [...new Set(candidates.map(row => row.seller))].filter(seller => !bySeller.has(seller));
+      await Promise.all(others.map(async seller => bySeller.set(seller, await this.profile(seller).marketCoverage())));
+      const now = Date.now();
+      for (const row of candidates) {
+        const coverage = bySeller.get(row.seller);
+        const expires = liveListingEnd(row, coverage);
+        if (row.seller === player || (expires > now && buyerUntil > now)) {
+          rows.push({...row, until: expires});
+        }
+      }
+      if (candidates.length < size) break;
+    }
+    rows.length = Math.min(rows.length, size);
     const sellers = [...new Set(rows.map(row => row.seller))];
     const badges = await this.rankings.profileBadges(sellers);
     const profiles = new Map(badges.map(({player, ...publicProfile}) => [player, publicProfile]));
@@ -117,13 +141,18 @@ export class PlayerMarket extends DurableObject {
   }
 
   async buy(player, id, price) {
-    const row = this.getListing(id);
+    let row = this.getListing(id);
     if (!row || row.price !== price || row.seller === player) return {error: 'Объявление недоступно.'};
     if (row.buyer === player) {
       if (row.state === 'buying') return this.resume(id);
       if (row.state === 'sold') return {changed:true};
     }
-    if (row.state !== 'open' || row.until <= Date.now()) return {error: 'Объявление больше недоступно.'};
+    if (row.state !== 'open' || liveListingEnd(row, await this.profile(row.seller).marketCoverage()) <= Date.now()) {
+      return {error: 'Объявление больше недоступно.'};
+    }
+    row = this.getListing(id);
+    if (row?.buyer === player && row.state === 'buying') return this.resume(id);
+    if (row?.state !== 'open') return {error: 'Объявление больше недоступно.'};
     this.sql.exec("UPDATE listings SET state = 'buying', buyer = ? WHERE id = ?", player, id);
     return this.resume(id);
   }

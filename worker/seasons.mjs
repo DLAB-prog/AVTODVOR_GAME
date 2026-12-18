@@ -159,15 +159,28 @@ export class Seasons extends DurableObject {
     if (Number.isFinite(due) && await this.storage.getAlarm() !== due) await this.storage.setAlarm(due);
   }
 
-  scheduleVipCheck(player, due) {
+  saveVipCheck(player, due) {
+    if (due === null) this.sql.exec('DELETE FROM vip_subscription_checks WHERE player = ?', player);
+    else this.sql.exec(`
+      INSERT INTO vip_subscription_checks VALUES (?, ?)
+      ON CONFLICT(player) DO UPDATE SET due = excluded.due
+    `, player, due);
+  }
+
+  scheduleVipCheck(player) {
     return this.serial(async () => {
-      if (due === null) this.sql.exec('DELETE FROM vip_subscription_checks WHERE player = ?', player);
-      else this.sql.exec(`
-        INSERT INTO vip_subscription_checks VALUES (?, ?)
-        ON CONFLICT(player) DO UPDATE SET due = excluded.due
-      `, player, due);
+      this.saveVipCheck(player, await this.player(player).nextVipCheck());
       await this.updateAlarm();
     });
+  }
+
+  async finishVipRefund(player, orderId, charge, paidAt, userId) {
+    const account = this.player(player);
+    await account.applyVipReceipt(orderId, charge, paidAt, true, null, userId);
+    await this.scheduleVipCheck(player);
+    const renewal = await account.cancelRefundedVipRenewal(orderId);
+    if (renewal === 'off') await this.scheduleVipCheck(player);
+    return renewal;
   }
 
   async alarm() {
@@ -175,10 +188,13 @@ export class Seasons extends DurableObject {
     await this.timer();
     const checks = this.sql.exec('SELECT player, due FROM vip_subscription_checks WHERE due <= ? ORDER BY due LIMIT 20', Date.now()).toArray();
     await Promise.all(checks.map(async ({player, due}) => {
-      const next = await this.player(player).checkVipRenewal();
-      await this.serial(() => next === null
-        ? this.sql.exec('DELETE FROM vip_subscription_checks WHERE player = ? AND due = ?', player, due)
-        : this.sql.exec('UPDATE vip_subscription_checks SET due = ? WHERE player = ? AND due = ?', next, player, due));
+      const account = this.player(player);
+      const {retryAt} = await account.checkVipRenewal();
+      await this.serial(async () => {
+        const next = await account.nextVipCheck();
+        const scheduled = this.sql.exec('SELECT due FROM vip_subscription_checks WHERE player = ?', player).toArray()[0]?.due;
+        this.saveVipCheck(player, retryAt && scheduled === due && next !== null && next <= Date.now() ? retryAt : next);
+      });
     }));
     await this.serial(() => this.updateAlarm());
   }

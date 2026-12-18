@@ -1,7 +1,7 @@
 import {timingSafeEqual} from 'node:crypto';
 
 export const tables = {
-  PLAYER_PROFILES: ['profile', 'ranking_sync', 'admin_progress_events', 'vip_orders', 'vip_renewals', 'market_journal'],
+  PLAYER_PROFILES: ['profile', 'ranking_sync', 'admin_progress_events', 'vip_orders', 'vip_renewals', 'vip_access', 'market_journal'],
   PLAYER_MARKET: ['market_cycle', 'listings'],
   RANKINGS: ['scores', 'ranking_cycle', 'archived_player_codes'],
   SEASONS: ['cycle', 'entries', 'medals', 'season_results', 'vip_subscription_checks']

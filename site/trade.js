@@ -110,7 +110,13 @@ async function refreshChats(force = false) {
     const vipChanged = hasVip(previous.premiumView) !== hasVip() ||
       previous.premiumView?.until !== state.premiumView?.until ||
       previous.premiumView?.renewal !== state.premiumView?.renewal ||
-      previous.premiumView?.renewalPending !== state.premiumView?.renewalPending;
+      previous.premiumView?.renewalPending !== state.premiumView?.renewalPending ||
+      previous.premiumView?.renewalCanEnable !== state.premiumView?.renewalCanEnable ||
+      previous.premiumView?.renewalRestorePending !== state.premiumView?.renewalRestorePending ||
+      previous.premiumView?.renewalRefundPending !== state.premiumView?.renewalRefundPending ||
+      previous.premiumView?.renewalAwaitingFirst !== state.premiumView?.renewalAwaitingFirst ||
+      previous.premiumView?.oneTimeAvailable !== state.premiumView?.oneTimeAvailable ||
+      previous.premiumView?.recurringAvailable !== state.premiumView?.recurringAvailable;
     if (vipChanged) {
       buyoutChoice = null;
       if (!hasVip() && $('marketPublishDialog').open) $('marketPublishDialog').close();
