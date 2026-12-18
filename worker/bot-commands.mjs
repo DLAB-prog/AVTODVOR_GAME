@@ -117,7 +117,7 @@ export async function botCommand(request, env, message, call) {
     return;
   }
 
-  if (!['/findplayer','/resetprog','/setmoneybalance','/returnstars','/idcars','/addcar','/addallcars'].includes(command) ||
+  if (!['/findplayer','/resetprog','/resetallprog','/setmoneybalance','/returnstars','/idcars','/addcar','/addallcars'].includes(command) ||
       !/^\d+$/.test(env.AVTODVOR_ADMIN_ID ?? '') || env.AVTODVOR_ADMIN_ID !== String(owner)) return;
   if (command === '/idcars') {
     const heading = 'ID машин · ' + game.adminCarCatalog.length + ' моделей';
@@ -181,10 +181,13 @@ export async function botCommand(request, env, message, call) {
     ].join('\n'));
     return;
   }
-  const code = args[0]?.toUpperCase() ?? '';
+  const fullReset = command === '/resetallprog';
+  const reset = command === '/resetprog' || fullReset;
+  const firstArg = args[0] ?? '';
+  const code = (fullReset ? firstArg.replace(/^(['"])([0-9a-f]{10})\1$/i, '$2') : firstArg).toUpperCase();
   const token = args.at(-1);
   const validCount = command === '/setmoneybalance' ? args.length === 2
-    : command === '/resetprog' ? args.length === 1 || args.length === 2
+    : reset ? args.length === 1 || args.length === 2
     : args.length === 1 || args.length === 3;
   if (!validCount || !playerCodePattern.test(code)) {
     await reply('Формат: ' + command + ' ID_ИГРОКА' + (command === '/setmoneybalance' ? ' СУММА' : ''));
@@ -208,14 +211,16 @@ export async function botCommand(request, env, message, call) {
     await reply(result.error ?? ('Баланс ' + code + ' установлен: ' + amountFormat.format(result.balance) + ' ₽.'));
     return;
   }
-  if (command === '/resetprog') {
+  if (reset) {
     const seasons = env.SEASONS.getByName('biweekly');
     const {epoch} = await seasons.timer();
     const target = profileId + ':' + epoch;
     if (args.length === 1) {
       const key = confirmation(env, owner, command, code, target);
-      await reply('Сброс вернёт стартовый баланс и очистит гараж, чаты и историю. VIP и платежи сохранятся. ' +
-        'Для подтверждения отправь в течение 5 минут:\n' + command + ' ' + code + ' ' + key);
+      const warning = fullReset
+        ? 'Полный сброс вернёт стартовый баланс и удалит гараж, чаты, статистику, индекс и медали. VIP и платежи сохранятся. При следующем входе снова появится обучение.'
+        : 'Сброс вернёт стартовый баланс и очистит гараж, чаты и статистику. Индекс, медали, VIP и отметки о показе окон сохранятся.';
+      await reply(warning + ' Для подтверждения отправь в течение 5 минут:\n' + command + ' ' + code + ' ' + key);
       return;
     }
     const expires = confirmation(env, owner, command, code, target, token);
@@ -223,9 +228,15 @@ export async function botCommand(request, env, message, call) {
       await reply('Подтверждение неверное или устарело. Запроси новое.');
       return;
     }
-    const result = await seasons.adminProgress(profileId, 'reset', null, token, expires, epoch);
-    await reply(result.error ?? ('Прогресс ' + code + ' сброшен. Стартовый баланс: ' +
-      amountFormat.format(result.balance) + ' ₽. VIP сохранён.'));
+    const result = await seasons.adminProgress(profileId, fullReset ? 'resetAll' : 'reset', null, token, expires, epoch);
+    if (result.error) {
+      await reply(result.error);
+      return;
+    }
+    const balance = ' Стартовый баланс: ' + amountFormat.format(result.balance) + ' ₽.';
+    await reply(fullReset
+      ? 'Профиль ' + code + ' полностью сброшен.' + balance + ' VIP сохранён. При следующем входе появится обучение.'
+      : 'Прогресс ' + code + ' сброшен.' + balance + ' Индекс, медали и VIP сохранены.');
     return;
   }
 
@@ -261,6 +272,7 @@ export async function botCommand(request, env, message, call) {
     await reply('Telegram не подтвердил возврат. Проверь историю операций перед повтором.');
     return;
   }
-  await player.applyVipReceipt(order.id, order.charge, Date.now(), true);
+  await player.applyVipReceipt(order.orderId, order.charge, Date.now(), true);
+  await env.SEASONS.getByName('biweekly').scheduleVipCheck(profileId, await player.nextVipCheck());
   await reply('Возврат подтверждён: ' + amount + ' ⭐ отправлены на аккаунт покупателя.');
 }

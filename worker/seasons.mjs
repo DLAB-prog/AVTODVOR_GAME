@@ -22,6 +22,10 @@ export class Seasons extends DurableObject {
     this.rankings = env.RANKINGS.getByName('all-time');
     this.queue = Promise.resolve();
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS vip_subscription_checks (
+        player TEXT PRIMARY KEY, due INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS vip_subscription_checks_due ON vip_subscription_checks (due);
       CREATE TABLE IF NOT EXISTS cycle (
         id INTEGER PRIMARY KEY, number INTEGER NOT NULL, started INTEGER NOT NULL,
         ends INTEGER NOT NULL, pending TEXT
@@ -73,7 +77,7 @@ export class Seasons extends DurableObject {
     while (cycle.pending || Date.now() >= cycle.ends) {
       cycle = await this.rotate(cycle, cycle.ends);
     }
-    if (await this.storage.getAlarm() !== cycle.ends) await this.storage.setAlarm(cycle.ends);
+    await this.updateAlarm(cycle.ends);
     return cycle;
   }
 
@@ -144,14 +148,39 @@ export class Seasons extends DurableObject {
       const cycle = await this.current();
       if (expected !== cycle.number) return {error: 'Сезон уже сменился. Запроси новое подтверждение.'};
       const next = await this.rotate(cycle, Date.now(), reset);
-      await this.storage.setAlarm(next.ends);
+      await this.updateAlarm(next.ends);
       return this.describe(next);
     });
   }
 
-  alarm() {
+  async updateAlarm(ends = this.sql.exec('SELECT ends FROM cycle WHERE id = 1').toArray()[0]?.ends) {
+    const nextVip = this.sql.exec('SELECT MIN(due) AS due FROM vip_subscription_checks').one().due;
+    const due = Math.min(ends ?? Infinity, nextVip ?? Infinity);
+    if (Number.isFinite(due) && await this.storage.getAlarm() !== due) await this.storage.setAlarm(due);
+  }
+
+  scheduleVipCheck(player, due) {
+    return this.serial(async () => {
+      if (due === null) this.sql.exec('DELETE FROM vip_subscription_checks WHERE player = ?', player);
+      else this.sql.exec(`
+        INSERT INTO vip_subscription_checks VALUES (?, ?)
+        ON CONFLICT(player) DO UPDATE SET due = excluded.due
+      `, player, due);
+      await this.updateAlarm();
+    });
+  }
+
+  async alarm() {
     if (this.env.AVTODVOR_MIGRATION_FREEZE === '1') return;
-    return this.timer();
+    await this.timer();
+    const checks = this.sql.exec('SELECT player, due FROM vip_subscription_checks WHERE due <= ? ORDER BY due LIMIT 20', Date.now()).toArray();
+    await Promise.all(checks.map(async ({player, due}) => {
+      const next = await this.player(player).checkVipRenewal();
+      await this.serial(() => next === null
+        ? this.sql.exec('DELETE FROM vip_subscription_checks WHERE player = ? AND due = ?', player, due)
+        : this.sql.exec('UPDATE vip_subscription_checks SET due = ? WHERE player = ? AND due = ?', next, player, due));
+    }));
+    await this.serial(() => this.updateAlarm());
   }
 
   describe({number, gameBase, started, ends}) {
@@ -229,7 +258,19 @@ export class Seasons extends DurableObject {
       const cycle = await this.current();
       if (expected !== undefined && expected !== cycle.number) return {error: 'Сезон уже сменился.'};
       await player.prepareSeason(cycle.number, this.openingBalance(key, cycle), cycle.gameBase);
-      return player.adminProgress(action, value, operation, expires);
+      const reset = action === 'reset' || action === 'resetAll';
+      if (reset) this.sql.exec('UPDATE entries SET dirty = 1 WHERE player = ?', key);
+      const result = await player.adminProgress(action, value, operation, expires);
+      if (!reset || result.error) return result;
+      const score = await player.seasonSnapshot(cycle.number);
+      this.storage.transactionSync(() => {
+        this.saveScore(key, score);
+        if (action === 'resetAll') {
+          this.sql.exec('DELETE FROM medals WHERE player = ?', key);
+          this.sql.exec('DELETE FROM season_results WHERE player = ?', key);
+        }
+      });
+      return result.alreadyReset ? {error: 'Эта команда уже выполнена.'} : result;
     });
   }
 

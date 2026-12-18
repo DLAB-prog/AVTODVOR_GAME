@@ -91,6 +91,9 @@ export function premiumStatus(data, now = Date.now()) {
     until: premium?.until ?? 0,
     testUsed: Boolean(premium?.testStarted),
     paid: Boolean(premium?.paidOrder),
+    renewal: premium?.subscription?.renewal ?? null,
+    renewalPending: Boolean(premium?.subscription?.cancelRequested ||
+      premium?.subscription && premium.subscription.renewal !== 'off' && premium.until <= now),
     carId: premium?.exhibition?.carId ?? null,
     nextHour: premium?.exhibition ? premium.exhibition.through + hour : null,
     hoursUsed: usedToday(premium?.exhibitionQuota, now),

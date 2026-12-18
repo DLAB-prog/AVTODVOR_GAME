@@ -74,7 +74,7 @@ let refreshPending = false;
 let nextRefreshAt = 0;
 let nextTimeUpdate = performance.now() + 45000;
 async function refreshChats(force = false) {
-  if (!state) return;
+  if (!state || guideNavigation) return;
   refreshPending ||= force;
   const now = Date.now();
   if (busy || refreshing || document.hidden || performance.now() < nextRefreshAt) return;
@@ -89,7 +89,7 @@ async function refreshChats(force = false) {
   try {
     const previous = state;
     const fresh = await saved();
-    if (busy || state !== previous) {
+    if (busy || guideNavigation || state !== previous) {
       refreshPending ||= redraw;
       return;
     }
@@ -108,7 +108,9 @@ async function refreshChats(force = false) {
       $('notice').textContent = 'Начался сезон ' + (seasonClock?.number ?? state.seasonNumber) + '.';
     }
     const vipChanged = hasVip(previous.premiumView) !== hasVip() ||
-      previous.premiumView?.until !== state.premiumView?.until;
+      previous.premiumView?.until !== state.premiumView?.until ||
+      previous.premiumView?.renewal !== state.premiumView?.renewal ||
+      previous.premiumView?.renewalPending !== state.premiumView?.renewalPending;
     if (vipChanged) {
       buyoutChoice = null;
       if (!hasVip() && $('marketPublishDialog').open) $('marketPublishDialog').close();
@@ -145,7 +147,7 @@ async function refreshChats(force = false) {
       $('garage').textContent = 'Гараж · ' + state.cars.length;
     }
   } catch (error) {
-    $('notice').textContent = error.message;
+    if (!guideNavigation) $('notice').textContent = error.message;
     nextRefreshAt = performance.now() + 10000;
     refreshPending ||= redraw;
   } finally {
@@ -184,6 +186,21 @@ function dialogueText(buyer, message) {
     .replace('. Готов предложить ', '. Готова предложить ')
     .replace('За такую сумму пока не готов взять.', 'За такую сумму пока не готова взять.');
 }
+function chatBubble(buyer, message) {
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble' + (message.me ? ' mine' : '');
+  const who = document.createElement('small');
+  who.textContent = message.me ? 'Вы' : buyer;
+  bubble.append(who, document.createTextNode(dialogueText(buyer, message)));
+  return bubble;
+}
+function chatThreadButton(row) {
+  const button = document.createElement('button');
+  button.className = 'thread';
+  button.innerHTML = '<b>' + row.buyer + ' · ' + row.model.replace(/^Ford Escort, /, modelTitle('Ford Escort')+', ') +
+    '</b><small>' + (row.unread?'Новое · ':'') + labels[row.status] + (row.status==='open'?' · '+money(row.offer.bid):'') + '</small>';
+  return button;
+}
 function drawChat(){
   const screen=$('screen'),t=state.chats.find(c=>c.id===threadId);
   if(!t){
@@ -208,18 +225,14 @@ function drawChat(){
     }
     if(!state.chats.length)screen.insertAdjacentHTML('beforeend','<p>Пока нет сообщений. Выставь машину из гаража — здесь появится первый покупатель.</p>');
     for(const row of state.chats.slice().reverse()){
-      const btn=document.createElement('button');btn.className='thread';
-      btn.innerHTML='<b>'+row.buyer+' · '+row.model.replace(/^Ford Escort, /, modelTitle('Ford Escort')+', ')+'</b><small>'+(row.unread?'Новое · ':'')+labels[row.status]+(row.status==='open'?' · '+money(row.offer.bid):'')+'</small>';
+      const btn = chatThreadButton(row);
       screen.append(btn);btn.onclick=()=>selectChat(row.id)
     }
     return;
   }
   screen.innerHTML='<article class="detail"><button id="threads">← Все диалоги</button><h2>'+t.buyer+'</h2><p>'+t.model.replace(/^Ford Escort, /, modelTitle('Ford Escort')+', ')+' · '+labels[t.status]+'</p><div id="messages"></div><div class="chat-tools" id="tools"></div></article>';
   $('threads').onclick=()=>go('chat');
-  for(const msg of t.messages){
-    const bubble=document.createElement('div');bubble.className='bubble'+(msg.me?' mine':'');
-    const who=document.createElement('small');who.textContent=msg.me?'Вы':t.buyer;bubble.append(who,document.createTextNode(dialogueText(t.buyer, msg)));$('messages').append(bubble);
-  }
+  for (const message of t.messages) $('messages').append(chatBubble(t.buyer, message));
   const tools=$('tools');
   if(t.status!=='open'){
     if(t.status==='sold')tools.innerHTML='<p>Продано за '+money(t.sale)+' · результат '+signed(t.profit)+'</p>';

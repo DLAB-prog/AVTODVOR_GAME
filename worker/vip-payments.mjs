@@ -4,7 +4,10 @@ import {timingSafeEqual} from 'node:crypto';
 
 export const vipPrice = 40;
 export const vipDays = 30;
-const invoiceLifetime = 15 * 60 * 1000;
+export const vipPeriodSeconds = vipDays * 86400;
+export const vipRenewalGrace = 5 * 60000;
+const checkoutWaitMinutes = 15;
+export const vipInvoiceLifetime = checkoutWaitMinutes * 60000;
 
 export function paymentConfig(env) {
   const support = URL.parse(env.VIP_SUPPORT_URL ?? '');
@@ -12,7 +15,7 @@ export function paymentConfig(env) {
     /^\/[A-Za-z0-9_]{5,32}$/.test(support.pathname) &&
     (!support.search || support.search === '?direct') && !support.hash;
   const validSecret = /^[A-Za-z0-9_-]{32,256}$/.test(env.TELEGRAM_WEBHOOK_SECRET ?? '');
-  return {enabled: Boolean(validSupport && validSecret), supportUrl: validSupport ? support.href : null, price: vipPrice, days: vipDays};
+  return {enabled: Boolean(validSupport && validSecret), supportUrl: validSupport ? support.href : null, price: vipPrice, days: vipDays, checkoutWaitMinutes};
 }
 
 export async function telegramCall(token, method, params) {
@@ -35,23 +38,33 @@ export function matchesWebhookSecret(request, env) {
   return timingSafeEqual(encoder.encode(supplied), encoder.encode(expected));
 }
 
-export function readyOrder(sql, now) {
+export function readyOrder(sql, now, autoRenew) {
+  const prefix = autoRenew ? 'vip3_' : 'vip2_';
   const open = sql.exec(`
-    SELECT id, link FROM vip_orders WHERE id GLOB 'vip2_*' AND state IN ('open','reserved') AND expires > ?
+    SELECT id, link FROM vip_orders WHERE id GLOB ? AND state = 'open' AND expires > ?
     ORDER BY expires DESC LIMIT 1
-  `, now).toArray()[0];
+  `, prefix + '*', now).toArray()[0];
   if (open) return open;
 
-  const id = 'vip2_' + crypto.randomUUID();
-  sql.exec("INSERT INTO vip_orders(id, expires, state) VALUES (?, ?, 'open')", id, now + invoiceLifetime);
+  const id = prefix + crypto.randomUUID();
+  sql.exec("INSERT INTO vip_orders(id, expires, state) VALUES (?, ?, 'open')", id, now + vipInvoiceLifetime);
   return {id, link: null};
+}
+
+export function pendingVipCheckoutError(sql, now) {
+  const {expires} = sql.exec(`
+    SELECT MAX(expires) AS expires FROM vip_orders WHERE state = 'reserved' AND expires > ?
+  `, now).one();
+  if (expires === null) return null;
+  const minutes = Math.ceil((expires - now) / 60000);
+  return 'Предыдущий платёж ещё обрабатывается. Если VIP не активируется, попробуй через ' + minutes + ' мин.';
 }
 
 function validInvoice(invoice) {
   if (invoice?.currency !== 'XTR' || typeof invoice.invoice_payload !== 'string') return false;
-  const version = /^vip([12])_[a-f0-9-]{36}$/.exec(invoice.invoice_payload)?.[1];
+  const version = /^vip([123])_[a-f0-9-]{36}$/.exec(invoice.invoice_payload)?.[1];
   return (version === '1' && invoice.total_amount === 99) ||
-    (version === '2' && invoice.total_amount === vipPrice);
+    ((version === '2' || version === '3') && invoice.total_amount === vipPrice);
 }
 
 export async function vipWebhook(request, env) {
@@ -66,21 +79,33 @@ export async function vipWebhook(request, env) {
 
   if (checkout) {
     const player = env.PLAYER_PROFILES.get(await resolveProfileId(env, 'telegram:' + user.id));
-    const ok = paymentConfig(env).enabled && validInvoice(checkout) &&
-      checkout.total_amount === vipPrice &&
-      await player.reserveVipOrder(checkout.invoice_payload, checkout.id);
+    const result = paymentConfig(env).enabled && validInvoice(checkout) && checkout.total_amount === vipPrice
+      ? await player.reserveVipOrder(checkout.invoice_payload, checkout.id)
+      : {error: 'Счёт устарел или имеет неверную сумму. Открой «Гараж Плюс».'};
     await telegramCall(env.TELEGRAM_BOT_TOKEN, 'answerPreCheckoutQuery', {
       pre_checkout_query_id: checkout.id,
-      ok,
-      ...(!ok ? {error_message: 'Счёт устарел или VIP уже активен. Проверь «Гараж Плюс».'} : {})
+      ok: !result.error,
+      ...(result.error ? {error_message: result.error} : {})
     });
   } else if (validInvoice(paid) || validInvoice(refund)) {
     const payment = paid ?? refund;
     if (typeof payment.telegram_payment_charge_id !== 'string' || !Number.isSafeInteger(update.message.date)) {
       return new Response(null, {status: 400});
     }
-    const player = env.PLAYER_PROFILES.get(await resolveProfileId(env, 'telegram:' + user.id));
-    await player.applyVipReceipt(payment.invoice_payload, payment.telegram_payment_charge_id, update.message.date * 1000, Boolean(refund));
+    const key = await resolveProfileId(env, 'telegram:' + user.id);
+    const player = env.PLAYER_PROFILES.get(key);
+    const recurring = payment.invoice_payload.startsWith('vip3_');
+    const subscriptionUntil = paid?.subscription_expiration_date;
+    if (paid && recurring && (!(paid.is_recurring || paid.is_first_recurring) ||
+        !Number.isSafeInteger(subscriptionUntil) || subscriptionUntil <= update.message.date ||
+        subscriptionUntil > update.message.date + vipPeriodSeconds + 86400)) {
+      return new Response(null, {status: 400});
+    }
+    await player.applyVipReceipt(payment.invoice_payload, payment.telegram_payment_charge_id,
+      update.message.date * 1000, Boolean(refund), recurring && paid ? {
+        until: subscriptionUntil * 1000, first: paid.is_first_recurring === true, userId: user.id
+      } : null);
+    await env.SEASONS.getByName('biweekly').scheduleVipCheck(key.toString(), await player.nextVipCheck());
   } else if (/^\/(paysupport|support|terms)(?:@\w+)?$/.test(update.message?.text ?? '')) {
     const chat = update.message.chat;
     const supportUrl = paymentConfig(env).supportUrl;
@@ -89,7 +114,7 @@ export async function vipWebhook(request, env) {
       await telegramCall(env.TELEGRAM_BOT_TOKEN, 'sendMessage', {
         chat_id: chat.id,
         text: terms
-          ? `Гараж Плюс: ${vipPrice} Telegram Stars за ${vipDays} дней, один платёж без автопродления. Одно место на выставке, 0,5% за полный час (до 6 оплачиваемых часов в сутки UTC) и 2 быстрых выкупа в сутки. Рынок игроков с комиссией продавца 3%, сезонная аналитика сделок. По вопросам доступа и возврата: ${supportUrl}`
+          ? `Гараж Плюс: ${vipPrice} Telegram Stars за ${vipDays} дней. При покупке можно выбрать разовую оплату или продление каждые 30 дней. Одно место на выставке, 0,5% за полный час (до 6 оплачиваемых часов в сутки UTC) и 2 быстрых выкупа в сутки. Рынок игроков с комиссией продавца 3%, сезонная аналитика сделок. По вопросам доступа и возврата: ${supportUrl}`
           : `По вопросам оплаты и возврата напиши сюда: ${supportUrl}`
       });
     }

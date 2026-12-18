@@ -78,35 +78,35 @@ function updateHeaderIndexMedal() {
   button.setAttribute('aria-label', earned ? 'Профиль · платиновая медаль' : 'Профиль');
 }
 
-let claimingIndexCelebration = false;
-let handledIndexCelebration = null;
+let visibleIndexCelebration = null;
+let dismissedIndexCelebration = null;
 
-async function checkIndexCelebration() {
+function checkIndexCelebration() {
+  if (!firstRunGuideReady) return;
   const dialog = $('indexCelebration');
   if (!hasPlatinumIndex(state)) {
     if (dialog.open) dialog.close();
     return;
   }
+  if (visibleIndexCelebration || guideNavigation || document.querySelector('dialog[open]')) return;
   const {indexCompletedAt: completedAt, gameBase} = state;
   if (!state.indexCelebrationPending || !Number.isSafeInteger(completedAt) ||
-      handledIndexCelebration === completedAt || claimingIndexCelebration || dialog.open) return;
-  claimingIndexCelebration = true;
+      dismissedIndexCelebration?.completedAt === completedAt && dismissedIndexCelebration.gameBase === gameBase) return;
+  visibleIndexCelebration = {completedAt, gameBase};
+  dialog.showModal();
+  updateTelegramBackButton();
+}
+
+async function acknowledgeIndexCelebration() {
+  const reward = visibleIndexCelebration;
+  visibleIndexCelebration = null;
+  if (!reward || !hasPlatinumIndex(state) || state.indexCompletedAt !== reward.completedAt || state.gameBase !== reward.gameBase) return;
+  dismissedIndexCelebration = reward;
   try {
-    let celebrate = false;
-    if (serverMode) {
-      ({celebrate} = await serverRequest('claimIndexCelebration', {completedAt}));
-    } else {
-      await localSaved(profile => { celebrate = claimIndexCelebration(profile, completedAt); });
-    }
-    handledIndexCelebration = completedAt;
-    if (celebrate && state?.gameBase === gameBase && state.indexCompletedAt === completedAt) {
-      dialog.showModal();
-      updateTelegramBackButton();
-    }
+    if (serverMode) await serverRequest('claimIndexCelebration', {completedAt: reward.completedAt});
+    else await localSaved(profile => claimIndexCelebration(profile, reward.completedAt));
   } catch {
-    // A later profile refresh can retry the request.
-  } finally {
-    claimingIndexCelebration = false;
+    // The award stays pending on the server if the acknowledgement failed.
   }
 }
 

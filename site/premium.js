@@ -157,6 +157,8 @@ function addPremiumButton(container, label, action) {
 
 let invoiceBusy = false;
 let invoiceStatus = '';
+let renewalBusy = false;
+let vipAutoRenewChoice = true;
 
 function showVipDialog() {
   const dialog = $('vipDialog');
@@ -194,15 +196,19 @@ function renderVipDialog() {
     remaining.id = 'vipRemaining';
     remaining.className = 'vip-remaining';
     tickPremium();
+    drawVipRenewal(options, premium);
+  } else if (billing?.enabled && premium?.renewalPending) {
+    $('vipAccess').textContent = 'Срок VIP закончился. Проверяем следующий платёж. Если он не прошёл, отключим продление. Подписку можно проверить в Telegram.';
+    if (!renewalBusy) addPremiumButton(options, 'Отключить автопродление', () => updateVipRenewal(false));
   } else if (billing?.enabled) {
-    $('vipAccess').textContent = billing.price + ' Telegram Stars за ' + billing.days + ' дней. Один платёж без автопродления.';
+    $('vipAccess').textContent = billing.price + ' Telegram Stars за ' + billing.days + ' дней.';
     const agreement = document.createElement('label');
     agreement.className = 'vip-agreement';
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     agreement.append(checkbox, 'Я согласен с указанными условиями VIP.');
     options.append(agreement);
-    addPremiumButton(options, 'Активировать VIP · ' + billing.price + ' ⭐', payForVip);
+    addPremiumButton(options, 'Активировать VIP · ' + billing.price + ' ⭐', openVipConfirmation);
     const pay = options.lastElementChild;
     pay.className = 'vip-button';
     pay.disabled = true;
@@ -233,7 +239,73 @@ function renderVipDialog() {
   if (dialog.open) back?.show();
 }
 
-async function payForVip() {
+function drawVipRenewal(options, premium) {
+  const agreement = document.createElement('label');
+  agreement.className = 'vip-agreement';
+  const checkbox = document.createElement('input');
+  checkbox.id = 'vipRenewal';
+  checkbox.type = 'checkbox';
+  checkbox.checked = premium.renewal === 'on' || premium.renewal === 'telegram';
+  checkbox.disabled = !premium.renewal || renewalBusy;
+  checkbox.onchange = () => updateVipRenewal(checkbox.checked);
+  agreement.append(checkbox, premium.renewal === 'telegram'
+    ? 'Разрешить продление в Telegram' : 'Автопродление каждые 30 дней');
+  options.append(agreement);
+  const hint = document.createElement('small');
+  hint.textContent = !premium.renewal
+    ? 'Для разовой оплаты автопродление можно выбрать при следующей покупке.'
+    : premium.renewal === 'telegram'
+      ? 'Подтверди включение продления в настройках подписки Telegram.'
+      : 'Отключение продления не сокращает оплаченный срок.';
+  options.append(hint);
+}
+
+async function updateVipRenewal(enabled) {
+  if (renewalBusy) return;
+  renewalBusy = true;
+  invoiceStatus = 'Обновляем настройку в Telegram…';
+  renderVipDialog();
+  try {
+    await serverRequest('vipRenewal', {enabled});
+    const previous = state;
+    const fresh = await saved();
+    if (state === previous) setGameProfile(fresh);
+    invoiceStatus = enabled ? 'Теперь включи продление в настройках подписки Telegram.'
+      : 'Автопродление отключено. VIP действует до конца оплаченного срока.';
+  } catch (error) {
+    invoiceStatus = error.message;
+  } finally {
+    renewalBusy = false;
+    if ($('vipDialog').open) renderVipDialog();
+  }
+}
+
+function openVipConfirmation() {
+  const dialog = $('vipConfirmDialog');
+  if (invoiceBusy || dialog.open || !vipBilling?.enabled) return;
+  const checkbox = $('vipConfirmRenewal');
+  const price = vipBilling.price + ' ⭐';
+  $('vipConfirmPrice').textContent = 'VIP на ' + vipBilling.days + ' дней за ' + price + '.';
+  checkbox.checked = vipAutoRenewChoice;
+  const explain = () => {
+    $('vipConfirmDetails').textContent = checkbox.checked
+      ? 'После покупки Telegram будет списывать ' + price + ' каждые 30 дней. Продление можно отключить во вкладке VIP.'
+      : 'Telegram спишет ' + price + ' один раз.';
+  };
+  checkbox.onchange = explain;
+  explain();
+  $('cancelVipConfirm').onclick = () => dialog.close();
+  $('submitVipConfirm').onclick = () => {
+    const autoRenew = checkbox.checked;
+    vipAutoRenewChoice = autoRenew;
+    dialog.close();
+    payForVip(autoRenew);
+  };
+  dialog.showModal();
+  updateTelegramBackButton();
+}
+
+async function payForVip(autoRenew) {
   if (invoiceBusy || !vipBilling?.enabled) return;
   const app = window.Telegram?.WebApp;
   if (typeof app?.openInvoice !== 'function') {
@@ -245,7 +317,7 @@ async function payForVip() {
   invoiceStatus = 'Готовим счёт Telegram…';
   renderVipDialog();
   try {
-    const {invoice} = await serverRequest('vipInvoice', {accepted: true});
+    const {invoice} = await serverRequest('vipInvoice', {accepted: true, autoRenew});
     if (!$('vipDialog').open) {
       invoiceBusy = false;
       invoiceStatus = '';
@@ -260,9 +332,13 @@ async function payForVip() {
 }
 
 async function completeVipInvoice(result) {
+  if (result === 'failed' || result === 'cancelled') vipAutoRenewChoice = false;
   invoiceStatus = result === 'cancelled' ? 'Оплата отменена.'
     : result === 'failed' ? 'Telegram не смог провести оплату.'
     : 'Ждём подтверждение платежа от Telegram.';
+  const waitNotice = ' Если Telegram уже начал проводить платёж, новый счёт может быть недоступен до ' +
+    (vipBilling?.checkoutWaitMinutes ?? 15) + ' минут.';
+  if (result !== 'paid') invoiceStatus += waitNotice;
   if (result === 'paid' || result === 'pending') {
     for (let attempt = 0; attempt < 4; attempt++) {
       if (attempt) await new Promise(resolve => setTimeout(resolve, 1500));
@@ -283,6 +359,7 @@ async function completeVipInvoice(result) {
       }
     }
   }
+  if (result === 'paid' && !hasVip()) invoiceStatus += waitNotice;
   invoiceBusy = false;
   if ($('vipDialog').open) renderVipDialog();
   refreshChats(true);

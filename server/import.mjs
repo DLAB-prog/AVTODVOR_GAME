@@ -51,9 +51,7 @@ export async function importIfPresent(dataDir) {
       rowsImported += rows.length;
     }
     if (!complete) throw Error('Snapshot is incomplete');
-    const {storage: seasons} = all.SEASONS.getByName('biweekly');
-    const cycle = seasons.sql.exec('SELECT ends FROM cycle WHERE id = 1').toArray()[0];
-    if (cycle) await seasons.setAlarm(cycle.ends);
+    await all.SEASONS.getByName('biweekly').updateAlarm();
     await all.PLAYER_MARKET.getByName('vip-market').storage.setAlarm(Date.now());
     writeFileSync(join(temporary, 'cloudflare-imported'), '');
     renameSync(temporary, root);

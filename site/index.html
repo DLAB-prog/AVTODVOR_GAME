@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#131b21"><title>Автодвор 1.2.3 — авторынок</title>
 <meta name="avtodvor-mode" content="telegram">
-<link rel="stylesheet" href="style.css?v=1.2.3-guide2">
+<link rel="stylesheet" href="style.css?v=1.2.3-vip1">
 <body>
 <section id="startup" class="startup" aria-label="Запуск игры">
   <div class="startup-content">
@@ -13,13 +13,13 @@
   </div>
   <p class="startup-note">Автодвор — симулятор перепродажи автомобилей. Сделки и деньги существуют только в игре.</p>
 </section>
-<header inert><div class="logo">АВТО<i>ДВОР</i></div><div class="header-actions"><button id="profile" class="header-help profile-nav" type="button" aria-label="Профиль" title="Профиль" hidden><span class="profile-icon" aria-hidden="true"></span></button><button id="learn" class="header-help" type="button">Как играть</button><button id="vip" class="vip-button" type="button" aria-haspopup="dialog" hidden>VIP</button></div><div class="wallet">Игровой баланс<strong id="cash">…</strong></div></header>
+<header inert><div class="logo">АВТО<i>ДВОР</i></div><div class="header-actions"><button id="profile" class="header-help profile-nav" type="button" aria-label="Профиль" title="Профиль" hidden><span class="profile-icon" aria-hidden="true"></span></button><button id="learn" class="header-help" type="button">Как играть</button><button id="vip" class="vip-button" type="button" aria-haspopup="dialog" hidden>VIP</button></div><div class="wallet"><span id="walletLabel">Игровой баланс</span><strong id="cash">…</strong></div></header>
 <main inert><nav aria-label="Разделы"><button id="market">Авторынок</button><button id="garage">Гараж</button><button id="chat">Чат</button><button id="leaders" hidden>Рейтинг</button><button id="playerMarket" hidden>Рынок игроков</button></nav><div id="notice" class="notice" role="status"></div><section id="screen"></section>
 <section id="guidePractice" aria-labelledby="guidePracticeTitle" hidden>
   <div class="guide-coach">
     <div class="guide-coach-top"><small id="guideProgress"></small><button id="leaveGuidePractice" type="button">Выйти из обучения</button></div>
     <h2 id="guidePracticeTitle" tabindex="-1"></h2>
-    <p id="guideInstruction"></p>
+    <p id="guideInstruction" aria-live="polite"></p>
   </div>
   <div id="guideActivity"></div>
 </section>
@@ -48,6 +48,16 @@
   <button id="leaveIndexCelebration" type="button" autofocus>Выйти</button>
 </dialog>
 <dialog id="vipDialog" aria-labelledby="vipTitle"></dialog>
+<dialog id="vipConfirmDialog" aria-labelledby="vipConfirmTitle">
+  <h2 id="vipConfirmTitle">Подтвердить покупку VIP?</h2>
+  <p id="vipConfirmPrice"></p>
+  <label class="vip-agreement"><input id="vipConfirmRenewal" type="checkbox"> Автопродление каждые 30 дней</label>
+  <p id="vipConfirmDetails" class="muted"></p>
+  <div class="first-run-actions">
+    <button id="cancelVipConfirm" type="button" autofocus>Назад</button>
+    <button id="submitVipConfirm" class="vip-button" type="button">Перейти к оплате</button>
+  </div>
+</dialog>
 <dialog id="marketPublishDialog" aria-labelledby="marketPublishTitle"></dialog>
 <dialog id="creditsDialog" aria-labelledby="creditsTitle">
   <div class="vip-heading">
@@ -56,16 +66,17 @@
   </div>
   <div id="creditsBody"></div>
 </dialog>
-<script src="game.js?v=1.2.3"></script><script src="trade.js?v=1.2.1"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.2.3-guide2"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.2"></script><script src="premium.js?v=1.1.7"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
+<script src="game.js?v=1.2.3"></script><script src="trade.js?v=1.2.3-vip1"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.2.3-guide5"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.3-vip1"></script><script src="premium.js?v=1.2.3-vip2"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
 'use strict';
-function photo(car){
- const filename=listingPhoto(car,state.seed);
+function photo(car, seed = state.seed){
+ const filename=listingPhoto(car,seed);
  if(!filename) return '<div class="carphoto photo-placeholder">Фото пока нет</div>';
  return '<img class="carphoto" loading="lazy" src="'+photoPath(filename)+'" alt="'+modelTitle(car.name)+'">';
 }
 const $=id=>document.getElementById(id);
 let db,state,page='market',selected=null,confirming=false,busy=false,shownSlot, marketBand=0;
 let listingReturn = null;
+let firstRunGuideReady = false;
 
 function setGameProfile(next, cue) {
   const previous = state;
@@ -101,6 +112,7 @@ function localSaved(change){
  })
 }
 function go(next, sync = false, scrollPosition = 0) {
+  if (guideNavigation) return guideNavigation(next);
   threadId = null;
   page = next;
   selected = null;
@@ -122,9 +134,20 @@ function garageCarStatus(car) {
   if (car.ad || car.marketId) return 'На продаже';
   return 'куплено';
 }
+function carCard(car, status, seed = state.seed) {
+  const button = document.createElement('button');
+  button.className = 'card';
+  button.dataset.carId = car.id;
+  button.innerHTML = photo(car, seed) + '<span><b>' + modelTitle(car.name) + ', ' + car.year + '</b><small>' +
+    engineLabel(car.engine) + ' · ' + (car.gearbox || 'МКПП') + ' · ' + fmt(car.km) + ' км</small><strong>' +
+    money(car.ad?.price ?? car.price) + '</strong><small class="meta">' + status + '</small></span>';
+  return button;
+}
 function drawList(cars){
  const grid=document.createElement('div');grid.className='grid';$('screen').append(grid);
- for(const c of cars){const b=document.createElement('button');b.className='card';b.dataset.carId=c.id;b.innerHTML=''+photo(c)+'<span><b>'+modelTitle(c.name)+', '+c.year+'</b><small>'+engineLabel(c.engine)+' · '+(c.gearbox||'МКПП')+' · '+fmt(c.km)+' км</small><strong>'+money(c.ad?.price??c.price)+'</strong><small class="meta">'+((page==='garage'||page==='profile')?garageCarStatus(c):c.ad?'Моё объявление':'сегодня')+'</small></span>';if (page === 'garage' && buyoutChoice !== null) {
+ for (const c of cars) {
+ const b = carCard(c, page === 'garage' || page === 'profile' ? garageCarStatus(c) : c.ad ? 'Моё объявление' : 'сегодня');
+ if (page === 'garage' && buyoutChoice !== null) {
   b.disabled = !canBuyout(c);
   b.setAttribute('aria-pressed', String(buyoutChoice === c.id));
   b.onclick = () => {buyoutChoice = c.id; render(); $('confirmBuyout')?.focus();};
@@ -147,7 +170,7 @@ function closeListing() {
   if (card) window.scrollBy(0, card.getBoundingClientRect().top - previous.top);
 }
 
-function carDescription(car) {
+function carDescription(car, seed = state.seed) {
  const bodies = {sedan:'Седан', hatch:'Хэтчбек', wagon:'Универсал', mini:'Городской компакт',
    suv:'Кроссовер / внедорожник', coupe:'Купе', liftback:'Лифтбэк', mpv:'Компактвэн', convertible:'Кабриолет', 'shooting-brake':'Шутинг-брейк'};
  const conditions = [
@@ -156,7 +179,7 @@ function carDescription(car) {
   'Кузов выглядит аккуратно, салон чистый. Подходит для ежедневных поездок.'
  ];
  // The Almera N16 catalog includes both a saloon and a hatchback.
- const body = listingPhoto(car, state.seed) === '24-1.jpg' ? 'hatch' : car.body;
+ const body = listingPhoto(car, seed) === '24-1.jpg' ? 'hatch' : car.body;
  const engine = car.engine === 'электро' ? 'Электрический' :
    (car.fuel ? car.fuel + ', ' : '') + engineLabel(car.engine);
  return '<h2>Характеристики</h2><dl class="car-specs">' +
@@ -166,16 +189,46 @@ function carDescription(car) {
       '<div><dt><span aria-hidden="true">' + icon + '</span> ' + label + '</dt><dd>' + value + '</dd></div>'
     ).join('') + '</dl><h2>Состояние</h2><p>' + (conditions[car.condition] || conditions[1]) + '</p>';
 }
-function tick(){tickPremium();tickSeason();const clock=$('clock');if(clock){let seconds=900-Math.floor(Date.now()/1000)%900;clock.textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')}}
+function carListing(c, owned, backLabel, seed = state.seed, ids = {back: 'back', actions: 'actions'}) {
+ const gain = c.mean - c.price;
+ return '<article class="detail"><button id="' + ids.back + '">← ' + backLabel +
+   '</button><h2>' + modelTitle(c.name) + ', ' + c.year + '</h2>' + photo(c, seed) +
+   '<div class="pair"><span>' + (owned?'Цена покупки':'Цена продавца') + '</span><b class="amount">' +
+   money(c.price) + '</b></div>' + carDescription(c, seed) + '<div class="box">' +
+   '<div class="pair">Средняя цена на рынке <b>' + money(c.mean) + '</b></div>' +
+   '<div class="pair">Ожидаемая прибыль <b class="' + (gain<0?'neg':'pos') + '">' +
+   (gain>0?'+':'') + money(gain) + '</b></div><small>' +
+   (gain>0?'Ниже средней цены':gain<0?'Выше средней цены':'По средней цене') + '</small></div>' +
+   '<div id="' + ids.actions + '" class="bar"></div></article>';
+}
+function marketFilter(id = 'marketBand') {
+  const options = marketBands.map(([min,max],band)=>'<option value="'+band+'">'+compactPrice(min)+' – '+compactPrice(max)+' ₽</option>').join('');
+  return '<label class="market-filter">Цена объявления <select id="' + id + '">' + options + '</select></label>';
+}
+function marketHeading(count, clockId = 'clock') {
+  return '<div class="head"><h1>Авторынок</h1><small>Объявлений · ' + count +
+    ' &nbsp; / &nbsp; Обновление через <b class="clock" id="' + clockId + '"></b></small></div>';
+}
+function updateMarketClock(clock) {
+  if (!clock) return;
+  const seconds = 900 - Math.floor(Date.now() / 1000) % 900;
+  clock.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+function tick() {
+  tickPremium();
+  tickSeason();
+  updateMarketClock($('clock'));
+  updateMarketClock($('guideClock'));
+}
 function updateTelegramBackButton() {
   const back = window.Telegram?.WebApp?.BackButton;
   if (!back) return;
-  const dialogs = ['firstRunGuide', 'indexCelebration', 'carIndexDialog', 'rankProfileDialog', 'vipDialog', 'creditsDialog', 'marketPublishDialog'];
+  const dialogs = ['firstRunGuide', 'indexCelebration', 'carIndexDialog', 'rankProfileDialog', 'vipDialog', 'vipConfirmDialog', 'creditsDialog', 'marketPublishDialog'];
   if (dialogs.some(id => $(id).open) || !$('guidePractice').hidden || selected || page !== 'market') back.show();
   else back.hide();
 }
 function render(){
- if(!state)return;
+ if(!state || guideNavigation)return;
  updateTelegramBackButton();
  $('cash').textContent=money(state.balance);$('garage').textContent='Гараж · '+state.cars.length;
  for(const id of navigation)$(id).setAttribute('aria-pressed',String(page===id));
@@ -185,8 +238,11 @@ function render(){
  const screen=$('screen');chatBadge();if(page==='profile'){drawPlayerProfile();return}if(page==='playerMarket'){drawPlayerMarket();return}if(page==='leaders'){drawLeaderboard();return}if(page==='chat'){drawChat();return}
  if(page==='training'){drawTraining();return}
  if(page==='testPanel'&&localTestPanel){drawTestPanel();return}
- if(page==='learn'){screen.innerHTML='<article class="detail"><h1>Как играть</h1><p><button id="replayGuide" class="primary" type="button">Пройти обучение</button></p><h2>Как выбрать первую машину</h2><p>Открой объявление и сравни цену продавца со средней игровой ценой похожего автомобиля. Положительная разница показывает потенциальную прибыль.</p><div class="box">Учебный пример: продавец просит 90 000 ₽, а средняя цена — 100 000 ₽. Потенциальная прибыль составляет +10 000 ₽.</div><p>Подтверди покупку, затем открой гараж. '+(serverMode ? 'Деньги и машины сохраняются на сервере.' : 'Деньги и машины сохраняются в этом браузере.')+' В гараже можно выставить автомобиль на продажу. Прогноз ожидания первого покупателя виден при выборе цены продажи. Выбери «Согласен» или введи встречную цену.</p><p><button id="soundToggle" type="button" aria-label="Звуки игры" aria-pressed="false">Звуки игры</button></p><p><button id="openCredits" type="button">Источники фотографий</button></p><button id="back">Открыть рынок</button></article>';$('replayGuide').onclick=startGuidePractice;gameSound.bindToggle($('soundToggle'));$('openCredits').onclick=openPhotoCredits;$('back').onclick=()=>go('market');return}
- if(!selected){shownSlot=slot();const cars=page==='garage'?state.cars:available().filter(car=>car.band===marketBand);screen.innerHTML='<div class="head"><h1>'+(page==='garage'?'Мой гараж':'Авторынок')+'</h1><small>'+(page==='garage'?'В собственности · '+cars.length:'Объявлений · '+cars.length+' &nbsp; / &nbsp; Обновление через <b class="clock" id="clock"></b>')+'</small></div>';
+ if(page==='learn'){screen.innerHTML='<article class="detail"><h1>Как играть</h1><p><button id="replayGuide" class="primary" type="button">Повторно пройти обучение</button></p><h2>Как выбрать первую машину</h2><p>Открой объявление и сравни цену продавца со средней игровой ценой похожего автомобиля. Положительная разница показывает потенциальную прибыль.</p><div class="box">Учебный пример: продавец просит 90 000 ₽, а средняя цена — 100 000 ₽. Потенциальная прибыль составляет +10 000 ₽.</div><p>Подтверди покупку, затем открой гараж. '+(serverMode ? 'Деньги и машины сохраняются на сервере.' : 'Деньги и машины сохраняются в этом браузере.')+' В гараже можно выставить автомобиль на продажу. Прогноз ожидания первого покупателя виден при выборе цены продажи. Выбери «Согласен» или введи встречную цену.</p><p><button id="soundToggle" type="button" aria-label="Звуки игры" aria-pressed="false">Звуки игры</button></p><p><button id="openCredits" type="button">Источники фотографий</button></p><button id="back">Открыть рынок</button></article>';$('replayGuide').onclick=startGuidePractice;gameSound.bindToggle($('soundToggle'));$('openCredits').onclick=openPhotoCredits;$('back').onclick=()=>go('market');return}
+ if(!selected){shownSlot=slot();const cars=page==='garage'?state.cars:available().filter(car=>car.band===marketBand);
+ screen.innerHTML = page === 'garage'
+   ? '<div class="head"><h1>Мой гараж</h1><small>В собственности · ' + cars.length + '</small></div>'
+   : marketHeading(cars.length);
  if(page==='garage' && serverMode){
   screen.querySelector('.head').insertAdjacentHTML('beforeend','<button id="refreshGarage">Обновить</button>');
   $('refreshGarage').onclick=()=>refreshChats(true);
@@ -203,8 +259,7 @@ function render(){
    screen.insertAdjacentHTML('beforeend','<section class="box"><p>Гараж пуст, а денег на покупку пока не хватает.</p><button class="primary" id="startTraining">Найти машину для клиента · '+money(trainingReward)+'</button></section>');
    $('startTraining').onclick=()=>go('training');
   }
-  const selection=marketBands.map(([min,max],band)=>'<option value="'+band+'">'+compactPrice(min)+' – '+compactPrice(max)+' ₽</option>').join('');
-  screen.insertAdjacentHTML('beforeend','<label class="market-filter">Цена объявления <select id="marketBand">'+selection+'</select></label>');
+  screen.insertAdjacentHTML('beforeend', marketFilter());
   $('marketBand').value=marketBand;
   $('marketBand').onchange=event=>{marketBand=Number(event.target.value);render()};
   const listings=cars;
@@ -213,16 +268,8 @@ function render(){
  }else drawList(cars);
  if(page==='garage' && serverMode) drawTradeAnalytics(screen);
  tick();return}
- const c=selected,owned=state.cars.some(v=>v.id===c.id),gain=c.mean-c.price;
- screen.innerHTML = '<article class="detail"><button id="back">← ' + (page==='garage'?'Гараж':'Объявления') +
-   '</button><h2>' + modelTitle(c.name) + ', ' + c.year + '</h2>' + photo(c) +
-   '<div class="pair"><span>' + (owned?'Цена покупки':'Цена продавца') + '</span><b class="amount">' +
-   money(c.price) + '</b></div>' + carDescription(c) + '<div class="box">' +
-   '<div class="pair">Средняя цена на рынке <b>' + money(c.mean) + '</b></div>' +
-   '<div class="pair">Ожидаемая прибыль <b class="' + (gain<0?'neg':'pos') + '">' +
-   (gain>0?'+':'') + money(gain) + '</b></div><small>' +
-   (gain>0?'Ниже средней цены':gain<0?'Выше средней цены':'По средней цене') + '</small></div>' +
-   '<div id="actions" class="bar"></div></article>';
+ const c=selected,owned=state.cars.some(v=>v.id===c.id);
+ screen.innerHTML = carListing(c, owned, page === 'garage' ? 'Гараж' : 'Объявления');
   $('back').onclick=closeListing;
  if(owned){
   const car=state.cars.find(v=>v.id===c.id);
@@ -375,6 +422,7 @@ async function loadTelegram() {
     else if ($('indexCelebration').open) $('indexCelebration').close();
     else if ($('carIndexDialog').open) $('carIndexDialog').close();
     else if ($('rankProfileDialog').open) $('rankProfileDialog').close();
+    else if ($('vipConfirmDialog').open) $('vipConfirmDialog').close();
     else if ($('vipDialog').open) $('vipDialog').close();
     else if ($('creditsDialog').open) $('creditsDialog').close();
     else if ($('marketPublishDialog').open) $('marketPublishDialog').close();
@@ -401,7 +449,13 @@ async function loadStartingProfile() {
 
 $('startupRetry').onclick = () => location.reload();
 $('leaveIndexCelebration').onclick = () => $('indexCelebration').close();
-$('indexCelebration').addEventListener('close', updateTelegramBackButton);
+$('indexCelebration').addEventListener('close', () => {
+  acknowledgeIndexCelebration();
+  updateTelegramBackButton();
+});
+document.addEventListener('close', event => {
+  if (event.target instanceof HTMLDialogElement) checkIndexCelebration();
+}, true);
 
 async function start() {
   try {
@@ -423,7 +477,9 @@ async function start() {
     if ($('vipDialog').open) renderVipDialog();
     $('startup').hidden = true;
     document.querySelectorAll('header[inert], main[inert]').forEach(element => element.removeAttribute('inert'));
-    showFirstRunGuide();
+    await showFirstRunGuide();
+    firstRunGuideReady = true;
+    checkIndexCelebration();
   } catch (error) {
     state = null;
     $('startupIndicator').hidden = true;
