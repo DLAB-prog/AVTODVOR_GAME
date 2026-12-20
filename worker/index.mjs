@@ -504,8 +504,10 @@ export class PlayerProfile extends DurableObject {
       profile.seasonNumber = seasonNumber;
       profile.gameBase = gameBase;
       const now = Date.now();
+      const previousDeals = profile.completedDeals ?? profile.history?.length ?? 0;
       const exhibitionUpdated = settleExhibition(profile, now);
       const arrived = syncChats(profile);
+      const npcSales = (profile.completedDeals ?? profile.history?.length ?? 0) - previousDeals;
       const indexRestored = game.rememberGarageIndex(profile);
       let result;
       if (action !== null) {
@@ -513,17 +515,16 @@ export class PlayerProfile extends DurableObject {
           if (action === 'activatePremiumTest' && this.storage.sql.exec(
             "SELECT id FROM vip_orders WHERE state = 'reserved' AND expires > ? LIMIT 1", now
           ).toArray().length) throw Error('Сначала дождись завершения оплаты VIP.');
-          const before = profile.completedDeals ?? profile.history?.length ?? 0;
           result = premiumActions.has(action)
             ? applyPremiumAction(profile, action, args, canActivate, now)
             : applyGameAction(profile, action, args);
-          if (action === 'reply' && profile.completedDeals > before) {
-            profile.seasonDeals = (profile.seasonDeals ?? 0) + 1;
-            profile.seasonLastSale = now;
-          }
         } catch (error) {
           return {error: error.message};
         }
+      }
+      if (npcSales > 0) {
+        profile.seasonDeals = (profile.seasonDeals ?? 0) + npcSales;
+        profile.seasonLastSale = now;
       }
       if (tracking) {
         const elapsed = now - (profile.lastPlaySample ?? 0);
@@ -545,9 +546,10 @@ export class PlayerProfile extends DurableObject {
     await this.syncRanking(ranking);
     const premiumView = premiumStatus(profile);
     const analytics = includeAnalytics && premiumView.active ? game.seasonTradeAnalytics(profile) : undefined;
-    const {tradeAnalytics, premium, ...visibleProfile} = profile;
+    const {tradeAnalytics, premium, purchaseChats, ...visibleProfile} = profile;
     const {subscription, otherSubscriptions, vipLedger, accessStarted, paidCharge, ...publicPremium} = premium ?? {};
-    return {profile: {...visibleProfile, premium: premium ? publicPremium : undefined, premiumView, seasonAnalytics: analytics}, result};
+    return {profile: {...visibleProfile, premium: premium ? publicPremium : undefined, premiumView,
+      purchaseChats: purchaseChats?.map(({terms, ...thread}) => thread), seasonAnalytics: analytics}, result};
   }
 
   async syncRanking(ranking) {
@@ -598,7 +600,7 @@ export class PlayerProfile extends DurableObject {
 }
 
 function json(status, body) {
-  return Response.json(body, {status, headers: {'Cache-Control': 'no-store'}});
+  return Response.json(body, {status, headers: {'Cache-Control': 'no-store', 'X-Avtodvor-Time': String(Date.now())}});
 }
 
 async function gameRequest(request, env) {

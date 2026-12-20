@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {resolve, sep, extname, join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import worker, {PlayerProfile, PlayerMarket, Rankings, Seasons} from '../worker/index.mjs';
+import {validWebhookSecret} from '../worker/vip-payments.mjs';
 import {namespaces} from './durable.mjs';
 import {importIfPresent} from './import.mjs';
 
@@ -19,6 +20,11 @@ catch { throw Error('Another Avtodvor process is using this data volume'); }
 await importIfPresent(dataDir);
 const root = join(dataDir, 'state');
 const port = Number(env.PORT || 3000);
+if (!env.PUBLIC_BASE_URL && env.COOLIFY_URL) {
+  const publicUrl = env.COOLIFY_URL.split(',').map(value => URL.parse(value.trim()))
+    .find(url => url?.protocol === 'https:' && !url.username && !url.password);
+  if (publicUrl) env.PUBLIC_BASE_URL = publicUrl.origin;
+}
 const origin = new URL(env.PUBLIC_BASE_URL || 'http://localhost:' + port);
 if (env.AVTODVOR_ADMIN_ID && !/^\d+$/.test(env.AVTODVOR_ADMIN_ID)) throw Error('Invalid AVTODVOR_ADMIN_ID');
 if (env.LEGACY_RESOLVE_URL && !/^[a-f0-9]{64}$/.test(env.MIGRATION_RESOLVE_SECRET ?? '')) {
@@ -132,7 +138,10 @@ const server = createServer(async (req, res) => {
   }
 });
 server.listen(port, '0.0.0.0', () => console.log('Avtodvor listening on', port));
-process.once('SIGTERM', () => server.close(() => process.exit(0)));
+process.once('SIGTERM', () => server.close(() => {
+  lock.close();
+  process.exit(0);
+}));
 // Когда Telegram не может достучаться до сервера (вебхук), сервер сам забирает обновления
 // через getUpdates и передаёт их тому же обработчику, что и вебхук.
 async function telegramPolling() {
@@ -215,5 +224,10 @@ async function telegramPolling() {
     }
   }
 }
-if (env.TELEGRAM_POLLING === "1" && env.AVTODVOR_MAINTENANCE !== "1")
-  telegramPolling();
+if (env.TELEGRAM_POLLING === "1" && env.AVTODVOR_MAINTENANCE !== "1") {
+  if (env.TELEGRAM_BOT_TOKEN && validWebhookSecret(env.TELEGRAM_WEBHOOK_SECRET)) {
+    telegramPolling();
+  } else {
+    console.error('Telegram polling disabled: configure TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET before starting polling.');
+  }
+}

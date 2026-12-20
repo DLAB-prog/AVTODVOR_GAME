@@ -9,12 +9,16 @@ export const vipRenewalGrace = 5 * 60000;
 const checkoutWaitMinutes = 15;
 export const vipInvoiceLifetime = checkoutWaitMinutes * 60000;
 
+export function validWebhookSecret(secret) {
+  return typeof secret === 'string' && /^[A-Za-z0-9_-]{32,256}$/.test(secret);
+}
+
 export function paymentConfig(env) {
   const support = URL.parse(env.VIP_SUPPORT_URL ?? '');
   const validSupport = support?.origin === 'https://t.me' && !support.username && !support.password &&
     /^\/[A-Za-z0-9_]{5,32}$/.test(support.pathname) &&
     (!support.search || support.search === '?direct') && !support.hash;
-  const validSecret = /^[A-Za-z0-9_-]{32,256}$/.test(env.TELEGRAM_WEBHOOK_SECRET ?? '');
+  const validSecret = validWebhookSecret(env.TELEGRAM_WEBHOOK_SECRET);
   return {enabled: Boolean(validSupport && validSecret), supportUrl: validSupport ? support.href : null, price: vipPrice, days: vipDays, checkoutWaitMinutes};
 }
 
@@ -33,7 +37,7 @@ export async function telegramCall(token, method, params) {
 export function matchesWebhookSecret(request, env) {
   const supplied = request.headers.get('X-Telegram-Bot-Api-Secret-Token') ?? '';
   const expected = env.TELEGRAM_WEBHOOK_SECRET ?? '';
-  if (!/^[A-Za-z0-9_-]{32,256}$/.test(expected) || !/^[A-Za-z0-9_-]+$/.test(supplied) || supplied.length !== expected.length) return false;
+  if (!validWebhookSecret(expected) || !/^[A-Za-z0-9_-]+$/.test(supplied) || supplied.length !== expected.length) return false;
   const encoder = new TextEncoder();
   return timingSafeEqual(encoder.encode(supplied), encoder.encode(expected));
 }
@@ -75,6 +79,10 @@ export async function vipWebhook(request, env) {
   const paid = update.message?.successful_payment;
   const refund = update.message?.refunded_payment;
   const chat = update.message?.chat;
+  const text = update.message?.text;
+  const supportCommand = typeof text === 'string'
+    ? /^\/(paysupport|support|terms)(?:@\w+)?$/i.exec(text.trim())?.[1].toLowerCase()
+    : null;
   const userId = checkout?.from?.id ?? (refund && chat?.type === 'private' ? chat.id : update.message?.from?.id);
   if (!Number.isSafeInteger(userId) || userId < 1) return new Response(null, {status: 204});
 
@@ -111,10 +119,10 @@ export async function vipWebhook(request, env) {
         recurring ? {until: subscriptionUntil * 1000, first: paid.is_first_recurring === true, userId} : null);
       await seasons.scheduleVipCheck(key.toString());
     }
-  } else if (/^\/(paysupport|support|terms)(?:@\w+)?$/.test(update.message?.text ?? '')) {
+  } else if (supportCommand) {
     const supportUrl = paymentConfig(env).supportUrl;
     if (chat?.type === 'private' && supportUrl) {
-      const terms = update.message.text.startsWith('/terms');
+      const terms = supportCommand === 'terms';
       await telegramCall(env.TELEGRAM_BOT_TOKEN, 'sendMessage', {
         chat_id: chat.id,
         text: terms

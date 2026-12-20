@@ -22,10 +22,10 @@ function priceForecast(car, price) {
   if (!price) return ['—','—'];
   const range = waitRange(car, price);
   if (!range) return ['Покупатели не пишут','0%'];
-  const sample = {mean:car.mean, ad:{price, seed:72319, first:0, interval:1, closed:-1}};
+  const sample = {mean:car.mean, ad:{price, seed:72319}};
   let total = 0;
   for (let round=0; round<1024; round++) {
-    total += probability(price, currentOffer(sample, round), price);
+    total += probability(price, buyerOfferForRound(sample, round), price);
   }
   const minutes = seconds => (seconds/60).toLocaleString('ru-RU',{maximumFractionDigits:1});
   const chance = total/1024;
@@ -68,19 +68,29 @@ function tradePanel(car) {
   area.querySelector('.trade-sale-buttons').append(remove);
 }
 let threadId=null;
-function chatBadge(){const n=state.chats.filter(c=>c.unread).length;$('chat').textContent=n?'Чат · '+n:'Чат'}
+function chatBadge() {
+  const buyers = state.chats.filter(chat => chat.unread).length;
+  const sellers = (state.purchaseChats ?? []).filter(chat => chat.unread && !chat.hidden && sellerChatStarted(chat)).length;
+  const count = buyers + sellers;
+  $('chat').textContent = count ? 'Чат · ' + count : 'Чат';
+}
 let refreshing = false;
+let readingChat = false;
+let nextChatReadAt = 0;
 let refreshPending = false;
 let nextRefreshAt = 0;
 let nextTimeUpdate = performance.now() + 45000;
 async function refreshChats(force = false) {
   if (!state || guideNavigation) return;
   refreshPending ||= force;
-  const now = Date.now();
-  if (busy || refreshing || document.hidden || performance.now() < nextRefreshAt) return;
+  const now = marketNow();
+  if (busy || refreshing || readingChat || document.hidden || performance.now() < nextRefreshAt) return;
   const due = state.cars.some(car => arrivals(car, now));
+  const buyerDue = state.chats.some(chat => chat.status === 'open' && (chat.pendingReply?.due ?? chat.expiresAt) <= now);
+  const sellerDue = (state.purchaseChats ?? []).some(chat =>
+    chat.status === 'waiting' && chat.pendingOffer?.due <= now);
   const timeUpdate = serverMode && tracksGameTime() && performance.now() >= nextTimeUpdate;
-  if (!due && !refreshPending && !timeUpdate) return;
+  if (!due && !buyerDue && !sellerDue && !refreshPending && !timeUpdate) return;
   if (timeUpdate) nextTimeUpdate = performance.now() + 45000;
 
   const redraw = refreshPending;
@@ -94,11 +104,16 @@ async function refreshChats(force = false) {
       return;
     }
     const before = previous.chats.find(chat => chat.id === threadId);
-    setGameProfile(fresh);
+    const refreshedSale = before?.status === 'open' && fresh.chats.some(chat => chat.id === threadId && chat.status === 'sold');
+    const previousSeller = sellerChat(previous, threadId);
+    const previousDiscounts = (previous.purchaseChats ?? []).filter(chat => sellerStatus(chat) === 'agreed');
+
+    setGameProfile(fresh, refreshedSale ? 'sale' : undefined);
     const seasonChanged = previous.seasonNumber !== state.seasonNumber;
     if (seasonChanged) {
       selected = null;
       threadId = null;
+      sellerDraft = null;
       confirming = false;
       buyoutChoice = null;
       if ($('marketPublishDialog').open) $('marketPublishDialog').close();
@@ -125,7 +140,16 @@ async function refreshChats(force = false) {
       if (page === 'profile' && hasVip()) loadPlayerProfile();
     }
     const after = state.chats.find(chat => chat.id === threadId);
-    const offerChanged = before?.status !== after?.status || before?.offer?.bid !== after?.offer?.bid;
+    const nextSeller = sellerChat(state, threadId);
+    const sellerChanged = previousSeller?.revision !== nextSeller?.revision || previousSeller?.status !== nextSeller?.status ||
+      previousSeller?.messages.length !== nextSeller?.messages.length ||
+      (nextSeller?.status === 'agreed' && previous.balance !== state.balance);
+    const nextDiscounts = (state.purchaseChats ?? []).filter(chat => sellerStatus(chat) === 'agreed');
+    const marketDiscountChanged = page === 'market' && (previousDiscounts.length !== nextDiscounts.length ||
+      previousDiscounts.some((chat, n) => chat.id !== nextDiscounts[n].id || chat.agreedPrice !== nextDiscounts[n].agreedPrice));
+    const offerChanged = before?.status !== after?.status || before?.offer?.bid !== after?.offer?.bid ||
+      before?.pendingReply?.due !== after?.pendingReply?.due || before?.messages.length !== after?.messages.length;
+
     const oldSelection = selected;
     if (selected) {
       const owned = state.cars.find(car => car.id === selected.id);
@@ -142,8 +166,9 @@ async function refreshChats(force = false) {
       previous.seasonAnalytics?.sales !== state.seasonAnalytics?.sales;
     const visibleGarageChanged = garageChanged && !selected && ['garage', 'profile', 'market'].includes(page);
     const profileMedalChanged = page === 'profile' && hasPlatinumIndex(previous) !== hasPlatinumIndex(state);
-    if (seasonChanged || vipChanged || salesChanged || visibleGarageChanged || profileMedalChanged || (oldSelection && !selected) ||
-        (page === 'chat' && (!threadId || offerChanged)) ||
+    if (marketDiscountChanged) confirming = false;
+    if (seasonChanged || vipChanged || marketDiscountChanged || salesChanged || visibleGarageChanged || profileMedalChanged || (oldSelection && !selected) ||
+        (page === 'chat' && (!threadId || offerChanged || sellerChanged)) ||
         (redraw && !document.querySelector('input:focus'))) {
       render();
     } else {
@@ -160,15 +185,14 @@ async function refreshChats(force = false) {
     if (serverMode) nextRefreshAt = Math.max(nextRefreshAt, performance.now() + 2000);
     refreshing = false;
   }
+  markVisibleChatRead();
 }
 async function chatAction(action, args) {
   if (busy) return;
   busy = true;
   try {
-    const wasOpen = action === 'reply' && state.chats.some(chat => chat.id === args.id && chat.status === 'open');
     const {profile} = await play(action, args);
-    const sold = wasOpen && profile.chats.some(chat => chat.id === args.id && chat.status === 'sold');
-    setGameProfile(profile, sold ? 'sale' : undefined);
+    setGameProfile(profile);
     render();
   } catch (error) {
     await recover(error);
@@ -176,7 +200,30 @@ async function chatAction(action, args) {
 }
 function selectChat(id) {
   threadId = id;
-  return chatAction('readChat', {id});
+  render();
+  markVisibleChatRead();
+}
+async function markVisibleChatRead() {
+  if (page !== 'chat' || !threadId || guideNavigation || document.hidden || busy || refreshing || readingChat ||
+      performance.now() < nextChatReadAt || document.querySelector('dialog[open]')) return;
+  const chat = state.chats.find(row => row.id === threadId) ?? sellerChat(state, threadId);
+  if (!chat?.unread) return;
+  readingChat = true;
+  const previous = state;
+  try {
+    const {result} = await play('readChat', {id: chat.id, messageCount: chat.messages.length});
+    if (result === true && state === previous) {
+      chat.unread = false;
+      if (page === 'chat' && !threadId) render();
+      else chatBadge();
+    } else if (result === false && state === previous) {
+      refreshPending = true;
+    }
+  } catch {
+    nextChatReadAt = performance.now() + 5000;
+  } finally {
+    readingChat = false;
+  }
 }
 function refuse(id) {
   return chatAction('refuse', {id});
@@ -190,7 +237,9 @@ function dialogueText(buyer, message) {
   return message.text
     .replace('Добрый день! Увидел объявление', 'Добрый день! Увидела объявление')
     .replace('. Готов предложить ', '. Готова предложить ')
-    .replace('За такую сумму пока не готов взять.', 'За такую сумму пока не готова взять.');
+    .replace('За такую сумму пока не готов взять.', 'За такую сумму пока не готова взять.')
+    .replace('нашёл другой вариант', 'нашла другой вариант')
+    .replace('договорился о покупке другой машины', 'договорилась о покупке другой машины');
 }
 function chatBubble(buyer, message) {
   const bubble = document.createElement('div');
@@ -200,14 +249,121 @@ function chatBubble(buyer, message) {
   bubble.append(who, document.createTextNode(dialogueText(buyer, message)));
   return bubble;
 }
+function npcTypingLabel(tag, id) {
+  const label = document.createElement(tag);
+  label.className = 'npc-typing';
+  if (id) {
+    label.id = id;
+    label.setAttribute('role', 'status');
+  }
+  label.innerHTML = 'печатает <span aria-hidden="true">...</span>';
+  label.hidden = true;
+  return label;
+}
+function showNpcTyping(messages) {
+  const label = npcTypingLabel('p');
+  label.hidden = false;
+  label.setAttribute('role', 'status');
+  messages.append(label);
+}
+function buyerModel(thread) {
+  return thread.model.replace(/^Ford Escort, /, modelTitle('Ford Escort') + ', ');
+}
+function buyerPhoto(thread, car) {
+  if (car) return listingPhoto(car, state.seed);
+  if (thread.photo) return thread.photo;
+  const marketId = /^(\d+)-\d+-\d+-v12$/.exec(thread.car);
+  const listing = marketId && visibleOffers(state.seed, Number(marketId[1])).find(car => car.id === thread.car);
+  if (listing) return listingPhoto(listing, state.seed);
+  const name = thread.model.replace(/, \d{4}$/, '');
+  return catalogPictures(name === modelTitle('Ford Escort') ? 'Ford Escort' : name).files[0];
+}
+const conversationAvatarColors = [
+  ['#04e061', '#10271b'], ['#2461c4', '#fff'], ['#4bb8f4', '#142635'],
+  ['#ff4053', '#241014'], ['#ff789a', '#311522'], ['#ffcc38', '#2e2105'],
+  ['#ff952e', '#301a07'], ['#7956ba', '#fff'], ['#b79ae9', '#251735'],
+  ['#12b8b2', '#0b2a29'], ['#75dfb7', '#183327'], ['#47515d', '#fff']
+];
+
+function drawConversation(id, name, model, status, filename, openListing) {
+  $('screen').innerHTML = '<article class="detail chat-detail"><div class="chat-heading">' +
+    '<button id="threads" type="button" aria-label="Все диалоги" title="Все диалоги">←</button>' +
+    '<span class="chat-avatar" aria-hidden="true"></span>' +
+    '<div><h2 id="chatName"></h2><small id="chatPresence" hidden></small></div></div>' +
+    '<button class="chat-listing" id="chatListing" type="button"><span></span></button>' +
+    '<p class="muted chat-status" id="chatStatus"></p><div id="messages"></div>' +
+    '<div class="chat-tools" id="tools"></div></article>';
+  $('threads').onclick = () => go('chat');
+  $('chatName').textContent = name;
+  $('chatStatus').textContent = status;
+  $('chatStatus').hidden = !status;
+  let avatarSeed = state.seed;
+  for (const char of id) avatarSeed = Math.imul(avatarSeed ^ char.codePointAt(0), 16777619);
+  const [background, foreground] = conversationAvatarColors[(avatarSeed >>> 0) % conversationAvatarColors.length];
+  const avatar = $('screen').querySelector('.chat-avatar');
+  avatar.textContent = [...name.trim()][0]?.toLocaleUpperCase('ru-RU') ?? '';
+  avatar.style.backgroundColor = background;
+  avatar.style.color = foreground;
+  const listing = $('chatListing');
+  listing.querySelector('span').textContent = model;
+  listing.disabled = !openListing;
+  listing.onclick = openListing;
+  if (filename) {
+    const image = document.createElement('img');
+    image.src = photoPath(filename);
+    image.alt = '';
+    listing.append(image);
+  }
+}
+function openBuyerListing(thread) {
+  const car = state.cars.find(car => car.id === thread.car && car.ad);
+  if (!car) return render();
+  const scroll = window.scrollY;
+  go('garage');
+  selected = car;
+  listingReturn = {threadId: thread.id, sale: true, scroll};
+  render();
+}
+function renderBuyerTiming(now) {
+  for (const label of document.querySelectorAll('[data-buyer-typing]')) {
+    const thread = state.chats.find(chat => chat.id === label.dataset.buyerTyping);
+    const typing = thread?.status === 'open' && npcIsTyping(thread.pendingReply, now);
+    label.hidden = !typing;
+    if (label.nextElementSibling) label.nextElementSibling.hidden = typing;
+  }
+  const presence = $('chatPresence');
+  const thread = presence?.hasAttribute('data-buyer-presence') && state.chats.find(chat => chat.id === threadId);
+  if (thread?.status !== 'open') return;
+  const car = state.cars.find(car => car.id === thread.car);
+  const activity = thread.lastActivityAt ?? (car?.ad && car.ad.first + car.ad.interval * thread.offer.round);
+  const online = npcIsTyping(thread.pendingReply, now) || (Number.isFinite(activity) && now - activity < npcIdleMs);
+  presence.hidden = !online && !Number.isFinite(activity);
+  if (!presence.hidden) {
+    const value = presenceText(online ? null : activity, now);
+    if (presence.textContent !== value) presence.textContent = value;
+  }
+}
 function chatThreadButton(row) {
   const button = document.createElement('button');
   button.className = 'thread';
-  button.innerHTML = '<b>' + row.buyer + ' · ' + row.model.replace(/^Ford Escort, /, modelTitle('Ford Escort')+', ') +
-    '</b><small>' + (row.unread?'Новое · ':'') + labels[row.status] + (row.status==='open'?' · '+money(row.offer.bid):'') + '</small>';
+  button.classList.toggle('thread-unread', Boolean(row.unread));
+  const title = document.createElement('b');
+  title.textContent = row.buyer + ' · ' + buyerModel(row);
+  const status = document.createElement('small');
+  status.textContent = (row.unread ? 'Новое · ' : '') + labels[row.status] +
+    (row.status === 'open' ? ' · ' + money(row.offer.bid) : '');
+  button.append(title);
+  if (row.pendingReply && row.status === 'open') {
+    const typing = npcTypingLabel('small');
+    typing.dataset.buyerTyping = row.id;
+    button.append(typing);
+  }
+  button.append(status);
   return button;
 }
 function drawChat(){
+  const seller = sellerChat(state, threadId) ?? (sellerDraft?.id === threadId ? sellerDraft : null);
+  if (seller) return drawSellerThread(seller);
   const screen=$('screen'),t=state.chats.find(c=>c.id===threadId);
   if(!t){
     threadId=null;screen.innerHTML='<h1>Чат</h1>';
@@ -229,24 +385,41 @@ function drawChat(){
       };
       screen.append(clear);
     }
-    if(!state.chats.length)screen.insertAdjacentHTML('beforeend','<p>Пока нет сообщений. Выставь машину из гаража — здесь появится первый покупатель.</p>');
+    const sellerThreads = (state.purchaseChats ?? []).filter(chat => !chat.hidden && sellerChatStarted(chat));
+    if(!state.chats.length && !sellerThreads.length) {
+      screen.insertAdjacentHTML('beforeend','<p>Здесь появятся переписки с продавцами и покупателями.</p>');
+    }
+    for (const thread of sellerThreads.reverse()) screen.append(sellerThreadButton(thread));
     for(const row of state.chats.slice().reverse()){
       const btn = chatThreadButton(row);
       screen.append(btn);btn.onclick=()=>selectChat(row.id)
     }
+    renderBuyerTiming(marketNow());
     return;
   }
-  screen.innerHTML='<article class="detail"><button id="threads">← Все диалоги</button><h2>'+t.buyer+'</h2><p>'+t.model.replace(/^Ford Escort, /, modelTitle('Ford Escort')+', ')+' · '+labels[t.status]+'</p><div id="messages"></div><div class="chat-tools" id="tools"></div></article>';
-  $('threads').onclick=()=>go('chat');
+  const car = state.cars.find(car => car.id === t.car);
+  drawConversation(t.id, t.buyer, buyerModel(t), labels[t.status], buyerPhoto(t, car),
+    car?.ad ? () => openBuyerListing(t) : null);
   for (const message of t.messages) $('messages').append(chatBubble(t.buyer, message));
   const tools=$('tools');
+  if (t.status === 'open') $('chatPresence').dataset.buyerPresence = '';
+  if (t.pendingReply && t.status === 'open') {
+    const typing = npcTypingLabel('p', 'buyerTyping');
+    typing.dataset.buyerTyping = t.id;
+    const waiting = document.createElement('p');
+    waiting.className = 'muted';
+    waiting.textContent = 'Ждём ответ покупателя…';
+    $('messages').append(typing, waiting);
+    renderBuyerTiming(marketNow());
+    return;
+  }
   if(t.status!=='open'){
     if(t.status==='sold')tools.innerHTML='<p>Продано за '+money(t.sale)+' · результат '+signed(t.profit)+'</p>';
     tools.insertAdjacentHTML('beforeend','<button id="removeChat">Удалить чат</button>');
     $('removeChat').onclick=()=>chatAction('removeChat', {id:t.id});
     return;
   }
-  const car=state.cars.find(c=>c.id===t.car);
+  renderBuyerTiming(marketNow());
   tools.innerHTML='<p>Результат при согласии · '+signed(t.offer.bid-car.price)+'</p><button class="primary" id="accept">Согласен на '+money(t.offer.bid)+'</button> <button id="counter">Предложить свою цену</button> <button id="refuse">Отказаться</button><div id="form"></div>';
   if(t.raised && t.lastPrice){
     const insist=document.createElement('button');

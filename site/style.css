@@ -131,6 +131,26 @@ p { margin: 10px 0; }
 .card strong { margin-top: 4px; font-size: 19px; line-height: 1.15; }
 .card .meta { font-size: 12px; }
 .card .carphoto { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--muted-bg); border-radius: 6px; }
+.card-media {
+  position: relative;
+  align-self: stretch;
+  min-height: clamp(72px, 12vw, 108px);
+  overflow: hidden;
+  background: var(--muted-bg);
+  border-radius: 6px;
+}
+.card-media > .carphoto {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  object-fit: cover;
+  object-position: center;
+}
+.card-media > .photo-placeholder { display: grid; place-items: center; }
 .detail { max-width: 680px; margin: 12px auto; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .detail .carphoto { display: block; width: 100%; max-height: 400px; object-fit: contain; background: var(--muted-bg); border-radius: 8px; }
 .photo-placeholder { text-align: center; padding: 5px; color: var(--muted); font-size: 13px; }
@@ -147,7 +167,18 @@ input, .market-filter select { display: block; width: 100%; min-height: 44px; pa
 input { margin: 6px 0 12px; }
 .market-filter { display: block; margin: 10px 0; font-size: 13px; font-weight: 600; }
 .market-filter select { max-width: 340px; margin-top: 4px; font-size: 16px; font-weight: 400; }
-.thread { display: block; width: 100%; margin: 7px 0; text-align: left; background: var(--surface); border: 1px solid var(--line); }
+.thread { display: block; position: relative; width: 100%; margin: 7px 0; padding-inline-start: 20px; text-align: left; background: var(--surface); border: 1px solid var(--line); }
+.thread-unread::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 7px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #16a34a;
+}
 .thread small, .bubble small { display: block; }
 .bubble { width: fit-content; max-width: 90%; margin: 9px 0; padding: 9px 12px; border-radius: 12px; background: var(--muted-bg); overflow-wrap: anywhere; }
 .bubble.mine { margin-left: auto; background: var(--active); }
@@ -170,7 +201,7 @@ input { margin: 6px 0 12px; }
   .head small { font-size: 12px; }
   .grid { grid-template-columns: minmax(0, 1fr); gap: 7px; }
   .card { grid-template-columns: minmax(0, 29%) minmax(0, 1fr); gap: 9px; }
-  .card .carphoto { max-height: 104px; }
+  .card > .carphoto { max-height: 104px; }
   .card b { font-size: 15px; }
   .card small { font-size: 12px; }
   .card strong { font-size: 18px; }
@@ -555,3 +586,163 @@ header[inert], main[inert] { visibility: hidden; }
   padding-block: 4px 8px;
 }
 .car-index-card { cursor: default; }
+
+.card-price { display: block; margin-top: 4px; font-size: 19px; line-height: 1.15; font-weight: 750; }
+.seller-card {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: clamp(84px, 36%, 152px) minmax(0, 1fr);
+  grid-template-areas: "photo details" "photo seller";
+  grid-template-rows: auto auto;
+  align-items: start;
+  gap: 5px 9px;
+  padding: 7px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.seller-card .card {
+  display: block;
+  grid-area: details;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.seller-card .card::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.seller-card .card b, .seller-card .card small { margin-inline-end: 46px; }
+.seller-card > .card-media { grid-area: photo; }
+.seller-card:focus-within { border-color: var(--positive); }
+@media (hover: hover) { .seller-card:hover { border-color: var(--positive); } }
+.seller-shortcut {
+  grid-area: seller;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.seller-online { display: block; margin-top: 2px; font-size: 12px; }
+.seller-contact {
+  display: block;
+  font-weight: 600;
+}
+.seller-chat-icon {
+  position: absolute;
+  inset-block-start: 7px;
+  inset-inline-end: 7px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0;
+  background: var(--active);
+}
+.chat-heading {
+  display: grid;
+  grid-template-columns: 44px 38px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-heading h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.chat-heading button { padding-inline: 0; background: transparent; font-size: 22px; }
+.chat-avatar {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1;
+}
+.chat-listing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 54px;
+  padding: 6px 8px 6px 12px;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.chat-listing img { width: 62px; height: 44px; flex: 0 0 62px; object-fit: cover; border-radius: 6px; }
+.chat-status { margin-block: 10px; font-size: 13px; }
+.npc-typing { color: var(--muted); font-size: 13px; font-weight: 500; }
+.chat-detail [hidden], .thread [hidden] { display: none; }
+.npc-typing span {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: bottom;
+  width: 3ch;
+  font-family: monospace;
+  animation: npc-typing-dots 1.2s steps(3, jump-none) infinite;
+}
+@keyframes npc-typing-dots {
+  from { width: 1ch; }
+  to { width: 3ch; }
+}
+@media (prefers-reduced-motion: reduce) { .npc-typing span { animation: none; } }
+.seller-bid-hint span { display: block; }
+.seller-bid-hint span + span { margin-top: 4px; }
+.seller-bid-buttons { display: flex; gap: 6px; margin-block: 4px; }
+.seller-bid-buttons button {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  padding-inline: 6px;
+  font-size: 15px;
+  line-height: 1.25;
+}
+.seller-bid-buttons button:only-child { flex: 0 1 auto; }
+.seller-purchase span { white-space: nowrap; }
+.chat-balloon {
+  position: relative;
+  display: block;
+  width: 22px;
+  height: 15px;
+  margin-bottom: 3px;
+  border-radius: 8px;
+  color: var(--text);
+  background: currentColor;
+}
+.chat-balloon::before {
+  content: '';
+  position: absolute;
+  bottom: -3px;
+  left: 3px;
+  width: 6px;
+  height: 6px;
+  transform: skewY(-32deg);
+  background: currentColor;
+}
+.chat-balloon::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  left: 5px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  color: var(--active);
+  background: currentColor;
+  box-shadow: 5px 0 currentColor, 10px 0 currentColor;
+}
+.amount { font-weight: 700; }
+.discount-price {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  font-variant-numeric: tabular-nums;
+}
+.discount-price del { color: var(--muted); font-size: .77em; font-weight: 500; }
+.discount-price strong { display: inline; margin: 0; color: var(--positive); }

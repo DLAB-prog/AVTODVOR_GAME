@@ -378,7 +378,12 @@ const catalog=[
 ];
 
 const fmt=n=>n.toLocaleString('ru-RU'), money=n=>fmt(n)+' ₽';
-const slot=()=>Math.floor(Date.now()/900000);
+const marketRotationMs = 900000;
+let marketClockSample;
+function marketNow() {
+  return marketClockSample ? marketClockSample.time + performance.now() - marketClockSample.received : Date.now();
+}
+const slot = () => Math.floor(marketNow() / marketRotationMs);
 function random(seed){return ()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}}
 function shuffle(list,r){for(let i=list.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[list[i],list[j]]=[list[j],list[i]]}return list}
 const marketBands = [
@@ -420,6 +425,286 @@ function visibleOffers(seed, period) {
      condition: int(0,2), price, band, photo: pair[int(0, pair.length - 1)] ?? null};
   }), r);
  });
+}
+
+const sellerNames = ['Алексей','Дмитрий','Ирина','Виктор','Сергей','Ольга','Андрей','Наталья','Павел','Анна',
+  'Михаил','Мария','Илья','Елена','Олег','Юлия','Роман','Светлана','Артём','Ксения','Вадим','Дарья',
+  'Николай','Татьяна','Антон','Вера','Максим','Екатерина','Константин','Алина','Игорь','Людмила'];
+const sellerTurns = 4;
+const sellerDialogue = {
+  hello: [
+    (name, price) => `Здравствуйте, ${name}! Машина ещё в продаже? Заберу сегодня за ${price}.`,
+    (_, price) => `Здравствуйте! Машина ещё продаётся? За ${price} отдадите?`,
+    (name, price) => `Добрый день, ${name}! Рассмотрите ${price}? Могу забрать сегодня.`,
+    (_, price) => `Добрый день! Машина ещё у вас? Могу предложить ${price}.`
+  ],
+  bid: [
+    price => `А за ${price} отдадите?`,
+    price => `Тогда могу предложить ${price}.`,
+    price => `Как насчёт ${price}?`,
+    price => `Может сойдемся на ${price}?`
+  ],
+  smallBid: [price => `Тогда ${price}?`, price => `Может, ${price}?`],
+  counter: [
+    (offer, price) => `Да, в продаже. За ${offer} — нет. Могу отдать за ${price}.`,
+    (offer, price) => `Нет, за ${offer} не продам. За ${price} можете забрать.`,
+    (_, price) => `Машина ещё у меня. За такую сумму не отдам. Готовы на ${price}?`
+  ],
+  largeDiscountCounter: (_, price) => `Здравствуйте! Нет, настолько не уступлю. Могу за ${price}.`,
+  next: [
+    (_, price) => `Нет, до такой суммы не опущусь. Могу за ${price}.`,
+    (_, price) => `Если забираете сегодня, могу уступить до ${price}.`,
+    (offer, price) => `${offer} мало. Давайте ${price}.`,
+    (_, price) => `Могу немного уступить. Отдам за ${price}.`
+  ],
+  hold: [
+    (_, price) => `Нет, цена остаётся ${price}.`,
+    (offer, price) => `Нет, за ${offer} не отдам. Моё предложение — ${price}.`
+  ],
+  final: [(_, price) => `Нет, ${price} крайняя цена. Могу за нее прямо сейчас отдать.`],
+  yes: [price => `Если хотите, забирайте сейчас за ${price}.`],
+  no: [
+    offer => `Нет, за ${offer} не продам.`,
+    () => 'Нет, спасибо. За такую сумму машину не отдам.',
+    () => 'Нет, не получится. Оставлю объявление по своей цене.'
+  ],
+  accept: [price => `Хорошо, забираю за ${price}.`, price => `Договорились, беру за ${price}.`],
+  reject: [
+    () => 'Спасибо за предложение. По такой цене взять не готов.',
+    () => 'Спасибо, что ответили. За такую сумму пока не готов брать.',
+    () => 'Понимаю. Мне эта цена не подходит, пока откажусь.'
+  ]
+};
+
+function sellerName(seed, id) {
+  const identity = id.split('-').slice(0, 3).map(Number);
+  const [period, model, position] = identity;
+  const r = random(seed ^ Math.imul(period + 1, 0x85ebca77) ^ Math.imul(model + 1, 0x9e3779b1) ^ position);
+  return sellerNames[Math.floor(r() * sellerNames.length)];
+}
+
+const legacyNpcTypingMs = 1800;
+const npcIdleMs = 60000;
+
+function npcTypingDelay(roll = Math.random()) {
+  return 3400 + Math.floor(roll * 2201);
+}
+
+function npcIsTyping(pending, now) {
+  return Boolean(pending && now >= (pending.startsAt ?? pending.due - legacyNpcTypingMs) && now < pending.due);
+}
+
+function sellerLastOnline(seed, id, chat, now = marketNow()) {
+  if (chat?.status === 'waiting' && Math.floor(now / marketRotationMs) === chat.period &&
+      npcIsTyping(chat.pendingOffer, now)) return null;
+  const lastActivity = chat?.lastActivityAt ??
+    (chat?.messages.some(message => !message.me) ? chat.period * marketRotationMs : null);
+  if (lastActivity !== null) return now - lastActivity >= npcIdleMs ? lastActivity : null;
+  const [period, model, position] = id.split('-').map(Number);
+  const r = random(seed ^ Math.imul(period + 1, 0x9e3779b1) ^ Math.imul(model + 1, 0x27d4eb2d) ^ position);
+  const idleMinutes = [0, 0, 1, 3, 7, 15, 28, 58, 90, 150];
+  const idle = idleMinutes[Math.floor(r() * idleMinutes.length)];
+  return idle ? period * marketRotationMs - idle * 60000 : null;
+}
+
+function sellerBidBounds(chat) {
+  return {min: Math.max(Math.ceil(chat.askingPrice * .75), (chat.lastPrice ?? 0) + 1), max: chat.askingPrice};
+}
+
+const removableSellerStatuses = new Set(['agreed', 'final', 'rejected', 'refused', 'expired', 'purchased']);
+
+function sellerChat(data, id) {
+  return data.purchaseChats?.find(chat => chat.id === id && sellerChatStarted(chat));
+}
+
+function sellerChatStarted(chat) {
+  return Boolean(chat.messages?.some(message => message.me));
+}
+
+function sellerStatus(chat, period = slot()) {
+  return chat.period !== period && !['purchased', 'refused', 'rejected'].includes(chat.status) ? 'expired' : chat.status;
+}
+
+function sellerPrice(data, car) {
+  const chat = sellerChat(data, car.id);
+  return chat && sellerStatus(chat) === 'agreed' ? chat.agreedPrice : car.price;
+}
+
+function liveMarketCar(data, id, period = slot()) {
+  if (typeof id !== 'string' || !id.startsWith(period + '-')) throw Error('Подборка обновилась. Открой новое объявление.');
+  const car = visibleOffers(data.seed, period).find(listing => listing.id === id);
+  if (!car) throw Error('Подборка обновилась. Открой новое объявление.');
+  if (data.sold?.includes(id) || data.cars.some(owned => owned.id === id)) throw Error('Машина уже куплена.');
+  return car;
+}
+
+function openSellerChat(data, id) {
+  liveMarketCar(data, id);
+  return id;
+}
+
+function sellerChatDraft(seed, car, period = Number(car.id.split('-')[0])) {
+  return {
+    id: car.id, period, seller: sellerName(seed, car.id), model: modelTitle(car.name) + ', ' + car.year,
+    askingPrice: car.price, revision: 0, status: 'new', messages: []
+  };
+}
+
+function saveSellerChat(data, thread) {
+  const rolls = crypto.getRandomValues(new Uint32Array(2));
+  const flexibility = rolls[0] / 2 ** 32;
+  thread.terms = {floor: Math.ceil(thread.askingPrice * (.96 - flexibility * .10)), flexibility, dialogue: rolls[1]};
+  const threads = data.purchaseChats ?? [];
+  const previous = threads.filter(chat => chat.period !== thread.period).slice(-30);
+  data.purchaseChats = [...previous, ...threads.filter(chat => chat.period === thread.period), thread];
+}
+
+function sellerLine(chat, type, ...args) {
+  const choices = type === 'counter' && chat.lastPrice * 100 <= chat.askingPrice * 85
+    ? [...sellerDialogue.counter, sellerDialogue.largeDiscountCounter]
+    : sellerDialogue[type];
+  // Successive lines draw from different phrasings while the dialogue stays stable after reload.
+  const variant = (chat.terms.dialogue + chat.revision) % choices.length;
+  return choices[variant](...args);
+}
+
+function sellerTerms(data, id, revision, validStates) {
+  const chat = sellerChat(data, id);
+  if (!chat) throw Error('Сначала открой чат с продавцом.');
+  const status = sellerStatus(chat);
+  if (status === 'expired') throw Error('Объявление истекло.');
+  if (!validStates.includes(status)) throw Error('Этот торг уже завершён.');
+  if (revision !== chat.revision) throw Error('Продавец уже ответил. Посмотри новое сообщение.');
+  liveMarketCar(data, id);
+  return chat;
+}
+
+function concludeSellerOffer(chat, price) {
+  chat.status = 'agreed';
+  chat.agreedPrice = price;
+  chat.messages.push({me: false, text: sellerLine(chat, 'yes', money(price))});
+}
+
+function queueSellerReply(data, chat, price, increase) {
+  const now = Date.now();
+  const lastOnline = sellerLastOnline(data.seed, chat.id, chat, now);
+  const offlineMinutes = lastOnline === null ? 0 : (now - lastOnline) / 60000;
+  const wait = lastOnline === null ? 0 :
+    Math.min(180000, Math.max(5000, Math.round(5000 + (offlineMinutes - 1) * 175000 / 149)));
+  const startsAt = now + wait;
+  chat.pendingOffer = {price, increase, startsAt, due: startsAt + npcTypingDelay()};
+  chat.status = 'waiting';
+}
+
+function removeSellerChat(data, id) {
+  const chat = sellerChat(data, id);
+  if (!chat) return;
+  if (!removableSellerStatuses.has(sellerStatus(chat))) throw Error('Сначала заверши торг.');
+  // Keep the outcome for this listing, even when the thread is hidden in the inbox.
+  chat.hidden = true;
+}
+
+function bidToSeller(data, {id, revision, price}) {
+  const existing = sellerChat(data, id);
+  const chat = existing ? sellerTerms(data, id, revision, ['negotiating']) :
+    sellerChatDraft(data.seed, liveMarketCar(data, id));
+  if (revision !== chat.revision) throw Error('Открой чат с продавцом заново.');
+  const target = chat.counterPrice ?? chat.askingPrice;
+  const {min, max} = sellerBidBounds(chat);
+  if (!Number.isSafeInteger(price) || price < min || price > max) {
+    throw Error('Введи цену от ' + money(min) + ' до ' + money(max) + '.');
+  }
+  if (!existing) saveSellerChat(data, chat);
+  const increase = price - (chat.lastPrice ?? price);
+  const meaningfulIncrease = Math.max(100, Math.ceil(chat.askingPrice * .003));
+  chat.lastPrice = price;
+  const first = chat.revision++ === 0;
+  chat.unread = false;
+  const smallIncrease = !first && increase < meaningfulIncrease && price < target;
+  chat.messages.push({me: true, text: first
+    ? sellerLine(chat, 'hello', chat.seller, money(price))
+    : sellerLine(chat, smallIncrease ? 'smallBid' : 'bid', money(price))});
+  queueSellerReply(data, chat, price, increase);
+}
+
+function syncSellerChats(data) {
+  const now = Date.now();
+  let changed = false;
+  if (data.purchaseChats?.some(chat => !sellerChatStarted(chat))) {
+    data.purchaseChats = data.purchaseChats.filter(sellerChatStarted);
+    changed = true;
+  }
+  for (const chat of data.purchaseChats ?? []) {
+    const pending = chat.pendingOffer;
+    if (chat.status !== 'waiting' || !pending || pending.due > now) continue;
+    delete chat.pendingOffer;
+    if (Math.floor(pending.due / marketRotationMs) !== chat.period) {
+      chat.status = 'expired';
+      changed = true;
+      continue;
+    }
+    chat.lastActivityAt = pending.due;
+    if (pending.accepted) concludeSellerOffer(chat, pending.price);
+    else replyAsSeller(chat, pending.price, pending.increase ?? 0);
+    chat.unread = true;
+    changed = true;
+  }
+  return changed;
+}
+
+function replyAsSeller(chat, price, increase) {
+  const target = chat.counterPrice ?? chat.askingPrice;
+  if (price >= target) {
+    concludeSellerOffer(chat, price);
+    return;
+  }
+  const first = chat.revision === 1;
+  if (!first && increase < Math.max(100, Math.ceil(chat.askingPrice * .003))) {
+    const final = chat.revision >= sellerTurns;
+    chat.status = final ? 'final' : 'negotiating';
+    chat.messages.push({me: false, text: sellerLine(chat, final ? 'final' : 'hold', money(price), money(target))});
+    return;
+  }
+  const gap = (target - price) / chat.askingPrice;
+  const lift = increase / chat.askingPrice;
+  const chance = price < chat.terms.floor ? 0 : first ? .05 :
+    Math.min(.86, .09 + Math.max(0, .10 - gap) * 4.4 + lift * 2.8 + chat.terms.flexibility * .08);
+  const roll = crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+  if (roll < chance) {
+    concludeSellerOffer(chat, price);
+  } else {
+    const refusal = Math.min(.55, .035 + chat.revision * .025 +
+      Math.max(0, (chat.terms.floor - price) / chat.askingPrice) * 2 + (1 - chat.terms.flexibility) * .08);
+    if (roll < chance + (1 - chance) * refusal) {
+      chat.status = 'refused';
+      chat.messages.push({me: false, text: sellerLine(chat, 'no', money(price))});
+    } else {
+      const concession = Math.floor((target - price) * (.22 + chat.terms.flexibility * .23));
+      const lowestCounter = Math.max(chat.terms.floor, price + 1,
+        target - (first ? concession : Math.min(concession, increase)));
+      const step = chat.askingPrice < 300000 ? 100 : 500;
+      // Rounding up gives a natural price without exceeding the computed concession.
+      chat.counterPrice = Math.min(target, Math.ceil(lowestCounter / step) * step);
+      chat.status = chat.revision >= sellerTurns ? 'final' : 'negotiating';
+      const reply = chat.status === 'final' ? 'final' : first ? 'counter' :
+        chat.counterPrice === target ? 'hold' : 'next';
+      chat.messages.push({me: false, text: sellerLine(chat, reply, money(price), money(chat.counterPrice))});
+    }
+  }
+}
+
+function acceptSellerOffer(data, {id, revision, price}) {
+  const chat = sellerTerms(data, id, revision, ['negotiating', 'final']);
+  buyCar(data, id, undefined, price, chat.counterPrice);
+  chat.messages.push({me: true, text: sellerLine(chat, 'accept', money(chat.counterPrice))});
+}
+
+function rejectSellerOffer(data, {id, revision}) {
+  const chat = sellerTerms(data, id, revision, ['negotiating', 'final']);
+  chat.revision++;
+  chat.messages.push({me: true, text: sellerLine(chat, 'reject')});
+  chat.unread = false;
+  chat.status = 'rejected';
 }
 
 function offers(seed, period) {
@@ -529,7 +814,7 @@ function waitRange(car, price) {
   return {min,max};
 }
 function schedule(car, price) {
-  const ad = {price, demandVersion:1, closed:-1, seed:crypto.getRandomValues(new Uint32Array(1))[0]};
+  const ad = {price, demandVersion:1, seed:crypto.getRandomValues(new Uint32Array(1))[0]};
   const range = waitRange(car, price);
   if (!range) return ad;
   const {min,max} = range;
@@ -538,11 +823,8 @@ function schedule(car, price) {
   ad.interval = delay();
   return ad;
 }
-function currentOffer(car, time = Date.now(), index = 0) {
+function buyerOfferForRound(car, round, index = 0) {
   const ad = car.ad;
-  if (!ad || ad.price > car.mean * 1.5 || time < ad.first) return null;
-  const round = Math.floor((time - ad.first) / ad.interval);
-  if (round === ad.closed) return null;
   const roll = random(ad.seed ^ Math.imul(round + 1, 2654435761) ^ Math.imul(index, 2246822519));
   const type = roll();
   let percent = 100;
@@ -575,68 +857,178 @@ const phrases={
   accept:[()=>'Здравствуйте, я согласен!',()=>'Хорошо, договорились. Цена меня устраивает.',()=>'Согласен, машина ваша.'],
   counter:[p=>'Я готов продать за '+p+'. Вас устроит такая цена?',p=>'Моя цена — '+p+'. Что скажете?',p=>'Предлагаю сойтись на '+p+'. Подойдёт?'],
   yes:[p=>'Договорились, беру за '+p+'!',p=>'Отлично, '+p+' меня устраивает. Забираю.',p=>'По рукам! Перевожу '+p+'.'],
-  no:[()=>'Для меня это дороговато. Спасибо за ответ!',()=>'За такую сумму пока не готов взять. Удачи с продажей!',()=>'Пожалуй, поищу другой вариант. Спасибо!']
+  no:[()=>'Для меня это дороговато. Спасибо за ответ!',()=>'За такую сумму пока не готов взять. Удачи с продажей!',()=>'Пожалуй, поищу другой вариант. Спасибо!'],
+  expired:[
+    ()=>'Спасибо! Машина уже не нужна, нашёл другой вариант.',
+    ()=>'Моё предложение уже не актуально. Спасибо и удачи с продажей!',
+    ()=>'Уже договорился о покупке другой машины. Спасибо!'
+  ],
+  expiredWithoutReply:[
+    ()=>'Машина уже не нужна, нашёл другой вариант.',
+    ()=>'Снимаю своё предложение. Оно уже не актуально.',
+    ()=>'Уже договорился о покупке другой машины.'
+  ]
 };
 const labels={rejected:'Вы отказались',soldElsewhere:'Продано другому покупателю',open:'Торг открыт',sold:'Сделка завершена',declined:'Покупатель отказался',expired:'Предложение истекло'};
+const buyerOfferLifetimeMs = 10 * 60 * 1000;
+const legacyBuyerOfferLifetimeMs = 30 * 60 * 1000;
 function line(type,seq,...args){const list=phrases[type];return list[seq%list.length](...args)}
 // Число покупателей и задержки воспроизводятся после перезапуска.
-function arrivals(car, time) {
-  const first = currentOffer(car,time);
-  if (!first) return null;
-  const ad = car.ad;
-  const elapsed = time - ad.first - first.round*ad.interval;
-  const roll = random(ad.seed ^ Math.imul(first.round+1, 3266489917) ^ 0x7ad31e);
+function buyerArrivalOffsets(ad, round) {
+  if (round >= 2) return [0];
+  const roll = random(ad.seed ^ Math.imul(round + 1, 3266489917) ^ 0x7ad31e);
   roll();
   const group = roll();
   const offsets = [0];
   if (group < .40) offsets.push(5000 + Math.floor(roll()*10001));
-  if (group < .10) offsets.push(16000 + Math.floor(roll()*9001));
-  const delivered = ad.lastChat === first.round ? (ad.delivered ?? 1) : 0;
-  const due = offsets.filter(offset => offset <= elapsed).length;
-  return due > delivered ? {round:first.round, delivered, due} : null;
+  if (round === 0 && group < .10) offsets.push(16000 + Math.floor(roll()*9001));
+  return offsets;
+}
+
+function arrivals(car, time) {
+  const ad = car.ad;
+  if (!ad?.interval || time < ad.first || ad.price > car.mean * 1.5) return null;
+  const latest = Math.floor((time - ad.first) / ad.interval);
+  // Учитываем время между началом волны и отправкой самого позднего сообщения.
+  const earliest = Math.floor((time - ad.first - buyerOfferLifetimeMs - 31000) / ad.interval);
+  for (let round = Math.max(0, earliest, ad.lastChat ?? 0); round <= latest; round++) {
+    if (round === ad.closed) continue;
+    const startedAt = ad.first + round * ad.interval;
+    const offsets = buyerArrivalOffsets(ad, round);
+    const delivered = ad.lastChat === round ? (ad.delivered ?? 1) : 0;
+    const due = offsets.filter(offset => startedAt + offset <= time).length;
+    if (due > delivered) return {round, delivered, due, startedAt, offsets};
+  }
+  return null;
+}
+
+function buyerFarewell(thread) {
+  const type = thread.messages.some(message => message.me) ? 'expired' : 'expiredWithoutReply';
+  return line(type, thread.seq);
+}
+
+function expireBuyerThread(thread) {
+  if (thread.messages.length) {
+    thread.messages.push({me:false, text:buyerFarewell(thread)});
+    thread.unread = true;
+  }
+  thread.status = 'expired';
+  delete thread.pendingReply;
+}
+
+function syncBuyerExpirations(data, now) {
+  let changed = false;
+  for (const thread of data.chats) {
+    if (thread.status === 'expired' && Number.isSafeInteger(thread.seq)) {
+      const last = thread.messages.at(-1);
+      if (last && !last.me && last.text === line('expired', thread.seq)) {
+        const text = buyerFarewell(thread);
+        if (last.text !== text) {
+          last.text = text;
+          changed = true;
+        }
+      }
+    }
+    if (thread.status !== 'open') continue;
+    const ad = data.cars.find(car => car.id === thread.car)?.ad;
+    if (!ad) {
+      expireBuyerThread(thread);
+      changed = true;
+      continue;
+    }
+    if (!Number.isFinite(thread.offeredAt)) {
+      const firstMessageAt = thread.pendingReply?.first ? thread.pendingReply.due :
+        thread.lastActivityAt ?? ad.first + thread.offer.round * ad.interval;
+      const offeredAt = Number.isFinite(thread.expiresAt) ? thread.expiresAt - legacyBuyerOfferLifetimeMs : firstMessageAt;
+      thread.offeredAt = Number.isFinite(offeredAt) ? offeredAt : now;
+      changed = true;
+    }
+    const expiresAt = thread.offeredAt + buyerOfferLifetimeMs;
+    if (thread.expiresAt !== expiresAt) {
+      thread.expiresAt = expiresAt;
+      changed = true;
+    }
+    if (!thread.pendingReply && expiresAt <= now) {
+      expireBuyerThread(thread);
+      changed = true;
+    }
+  }
+  return changed;
 }
 function syncChats(data){
-  data.chats??=[];let changed=false;
+  data.chats ??= [];
+  const now = Date.now();
+  let changed = syncSellerChats(data);
+  if (syncBuyerReplies(data, now)) changed = true;
+  if (syncBuyerExpirations(data, now)) changed = true;
   for(const car of data.cars){
     if(!car.ad)continue;
     if (!car.ad.demandVersion) {
       for (const chat of data.chats) {
-        if (chat.car === car.id && chat.status === 'open') chat.status = 'expired';
+        if (chat.car === car.id && chat.status === 'open') expireBuyerThread(chat);
       }
       car.ad = schedule(car, car.ad.price);
       changed = true;
     }
-    const now = Date.now();
-    const batch = arrivals(car, now);
-    if (!batch) continue;
     const model = modelTitle(car.name)+', '+car.year;
-    if (!batch.delivered) {
-      for (const old of data.chats) {
-        if (old.car===car.id && old.status==='open') old.status='expired';
+    const ad = car.ad;
+    for (let batch = arrivals(car, now); batch; batch = arrivals(car, now)) {
+      if (!batch.delivered) ad.groupStart = data.nextChat ?? 0;
+      const groupStart = ad.groupStart ?? data.nextChat ?? 0;
+      for (let index = batch.delivered; index < batch.due; index++) {
+        const seq = data.nextChat ?? 0;
+        const startsAt = batch.startedAt + batch.offsets[index];
+        const duration = npcTypingDelay(random(ad.seed ^ Math.imul(batch.round + 1, 0x85ebca77) ^ index)());
+        const due = startsAt + duration;
+        const expiresAt = due + buyerOfferLifetimeMs;
+        if (expiresAt <= now) continue;
+        const offer = buyerOfferForRound(car, batch.round, index);
+        const buyer = buyers[(groupStart + index) % buyers.length];
+        const thread = {id:'c'+seq, seq, car:car.id, model, buyer, offer, status:'open', unread:false, messages:[],
+          photo: listingPhoto(car, data.seed), offeredAt: due, expiresAt};
+        data.nextChat = seq + 1;
+        if (due > now) thread.pendingReply = {first: true, startsAt, due};
+        else firstBuyerMessage(thread, due);
+        data.chats.push(thread);
       }
-      car.ad.groupStart = data.nextChat ?? 0;
+      ad.lastChat = batch.round;
+      ad.delivered = batch.due;
+      changed = true;
     }
-    const groupStart = car.ad.groupStart ?? data.chats.find(t=>t.car===car.id && t.offer.round===batch.round)?.seq ?? 0;
-    for (let index=batch.delivered; index<batch.due; index++) {
-      const offer = currentOffer(car,now,index);
-      const seq = data.nextChat ?? 0;
-      data.nextChat = seq+1;
-      const buyer = buyers[(groupStart+index)%buyers.length];
-      data.chats.push({id:'c'+seq,seq,car:car.id,model,buyer,offer,status:'open',unread:true,
-        messages:[{me:false,text:line('hello',seq,model,money(offer.bid))}]});
-    }
-    car.ad.lastChat=batch.round;
-    car.ad.delivered=batch.due;
-    changed=true;
   }
   return changed;
+}
+
+function firstBuyerMessage(thread, at) {
+  thread.messages.push({me:false,text:line('hello',thread.seq,thread.model,money(thread.offer.bid))});
+  thread.unread = true;
+  thread.lastActivityAt = at;
+}
+
+function syncBuyerReplies(data, now) {
+  const ready = data.chats.filter(thread => thread.pendingReply?.due <= now)
+    .sort((a, b) => a.pendingReply.due - b.pendingReply.due);
+  for (const thread of ready) {
+    const pending = thread.pendingReply;
+    delete thread.pendingReply;
+    if (thread.status !== 'open') continue;
+    const car = data.cars.find(item => item.id === thread.car);
+    if (!car?.ad) expireBuyerThread(thread);
+    else if (pending.first) firstBuyerMessage(thread, pending.due);
+    else {
+      finishBuyerReply(data, thread, car, pending.price);
+      thread.unread = true;
+      thread.lastActivityAt = pending.due;
+    }
+  }
+  return ready.length > 0;
 }
 const trainingReward = 5000;
 
 function needsTraining(profile, period = slot()) {
   if (profile.cars.length) return false;
   const sold = new Set(profile.sold);
-  return !visibleOffers(profile.seed, period).some(car => !sold.has(car.id) && car.price <= profile.balance);
+  return !visibleOffers(profile.seed, period).some(car => !sold.has(car.id) && sellerPrice(profile, car) <= profile.balance);
 }
 
 function trainingOffers(profile) {
@@ -668,14 +1060,15 @@ function publishCar(data, id, price) {
   if (data.premium?.exhibition?.carId === id) throw Error('Сначала сними машину с выставки.');
   if (car.ad && car.ad.price === price) return 'Цена уже указана в объявлении.';
   for (const chat of data.chats) {
-    if (chat.car === id && chat.status === 'open') chat.status = 'expired';
+    if (chat.car === id && chat.status === 'open') expireBuyerThread(chat);
   }
   car.ad = schedule(car, price);
   return car.ad.interval ? 'Цена сохранена. Покупатели напишут во вкладку «Чат».' : 'Наценка выше 50%. Чтобы получать предложения, снизьте цену.';
 }
 function refuseSale(data, id) {
   const t=data.chats.find(chat=>chat.id===id);
-  if(t?.status!=='open') throw Error('Предложение уже закрыто.');
+  if(t?.status!=='open' || t.expiresAt <= Date.now()) throw Error('Предложение уже закрыто.');
+  if (t.pendingReply) throw Error('Дождись ответа покупателя.');
   const replies=['Спасибо за предложение. Пока поищу покупателя с другой ценой.',
     'За эту сумму продавать не буду. Спасибо за интерес!',
     'Спасибо, но ваше предложение мне не подходит.'];
@@ -685,15 +1078,21 @@ function refuseSale(data, id) {
 }
 function replyToBuyer(data, id, price, displayedBid) {
   const t=data.chats.find(c=>c.id===id), car=t&&data.cars.find(c=>c.id===t.car);
-  const o=car&&currentOffer(car);
-  if(!o||t.status!=='open'||o.round!==t.offer.round)throw Error('Покупатель уже завершил этот диалог.');
+  const startsAt = Date.now();
+  if(!car?.ad || t.status!=='open' || t.expiresAt <= startsAt) throw Error('Покупатель уже завершил этот диалог.');
+  if(t.pendingReply) throw Error('Дождись ответа покупателя.');
   if(price!==null&&(!Number.isSafeInteger(price)||price<1))throw Error('Введите целую положительную сумму.');
   const offer=t.offer;
   if(displayedBid!==null && displayedBid!==offer.bid) throw Error('Ставка изменилась. Проверь новое предложение покупателя.');
-  const sale=price??offer.bid;
   t.messages.push({me:true,text:price===null?line('accept',t.seq):price===t.lastPrice?'Моя цена прежняя — '+money(price)+'.':line('counter',t.seq,money(price))});
   if (price !== null) t.lastPrice=price;
   t.unread=false;
+  t.pendingReply = {price, startsAt, due: startsAt + npcTypingDelay()};
+}
+
+function finishBuyerReply(data, t, car, price) {
+  const offer = t.offer;
+  const sale = price ?? offer.bid;
   if(price!==null&&Math.random()*100>=probability(price,offer,car.ad.price)){
     const ceiling = Math.min(price - 1, offer.limit, car.ad.price);
     if (price <= car.ad.price && !t.raised && ceiling > offer.bid && Math.random() < 0.6) {
@@ -756,29 +1155,41 @@ function completeCarSale(data, car, sale) {
 }
 
 
-function buyCar(data, id, photograph) {
-  const car = visibleOffers(data.seed, slot()).find(listing => listing.id === id);
-  if (!car) throw Error('Подборка обновилась. Открой новое объявление.');
-  if (data.sold?.includes(id) || data.cars.some(owned => owned.id === id)) {
-    throw Error('Машина уже куплена.');
-  }
-  if (data.balance < car.price) throw Error('Недостаточно денег.');
+function buyCar(data, id, photograph, expectedPrice, counterPrice) {
+  const car = liveMarketCar(data, id);
+  const price = counterPrice ?? sellerPrice(data, car);
+  if (expectedPrice !== undefined && expectedPrice !== price) throw Error('Цена изменилась. Проверь сумму покупки.');
+  if (data.balance < price) throw Error('Недостаточно денег.');
   if (photograph != null && photograph !== car.photo) throw Error('Фото объявления обновилось.');
-  data.balance -= car.price;
+  data.balance -= price;
+  car.price = price;
   car.acquiredAt = Date.now();
   data.cars.push(car);
+  const thread = sellerChat(data, id);
+  if (thread) {
+    thread.status = 'purchased';
+    thread.unread = false;
+    delete thread.pendingOffer;
+    thread.purchasePrice = price;
+    thread.revision++;
+  }
 }
 
 function applyGameAction(data, action, args) {
   switch (action) {
-    case 'buy': return buyCar(data, args.id, args.photo);
+    case 'buy': return buyCar(data, args.id, args.photo, args.price);
+    case 'openSellerChat': return openSellerChat(data, args.id);
+    case 'removeSellerChat': return removeSellerChat(data, args.id);
+    case 'sellerBid': return bidToSeller(data, args);
+    case 'acceptSellerOffer': return acceptSellerOffer(data, args);
+    case 'rejectSellerOffer': return rejectSellerOffer(data, args);
     case 'publish': return publishCar(data, args.id, args.price);
     case 'unpublish': {
       const car = data.cars.find(item => item.id === args.id);
       if (!car?.ad) throw Error('Объявление уже снято.');
       delete car.ad;
       for (const chat of data.chats) {
-        if (chat.car === car.id && chat.status === 'open') chat.status = 'expired';
+        if (chat.car === car.id && chat.status === 'open') expireBuyerThread(chat);
       }
       return 'Объявление снято с авторынка.';
     }
@@ -788,9 +1199,10 @@ function applyGameAction(data, action, args) {
       return replyToBuyer(data, args.id, args.price, args.bid);
     }
     case 'readChat': {
-      const chat = data.chats.find(row => row.id === args.id);
-      if (chat) chat.unread = false;
-      return;
+      const chat = data.chats.find(row => row.id === args.id) ?? sellerChat(data, args.id);
+      if (!chat || (args.messageCount !== undefined && args.messageCount !== chat.messages.length)) return false;
+      chat.unread = false;
+      return true;
     }
     case 'removeExpiredChats': {
       const count = data.chats.length;

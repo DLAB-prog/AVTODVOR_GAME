@@ -43,6 +43,7 @@ function startGuidePractice() {
   let firstBuyer;
   let negotiations = [];
   let purchased = false;
+  let buyerReplyTimer;
   const priceTolerance = 5000;
 
   guideNavigation = next => {
@@ -51,6 +52,7 @@ function startGuidePractice() {
     if (next === 'chat') showChats();
   };
   closeGuide = () => {
+    clearTimeout(buyerReplyTimer);
     guideNavigation = null;
     closeGuide = null;
     controls.forEach(([button, disabled, pressed]) => {
@@ -254,6 +256,10 @@ function startGuidePractice() {
     for (const message of chat.messages) $('guideMessages').append(chatBubble(chat.buyer, message));
     $('guideThreads').onclick = showChats;
     $('guideThreads').disabled = !declined;
+    if (chat.typing) {
+      showNpcTyping($('guideMessages'));
+      return;
+    }
     if (declined) {
       $('guideThreads').classList.add('guide-target');
       return;
@@ -272,16 +278,27 @@ function startGuidePractice() {
     $('guideAccept').disabled = first;
     $('guideAccept').onclick = () => {
       if (first) return;
-      chat.messages.push({me: true, text: 'Хорошо, договорились.'},
-        {me: false, text: 'Спасибо, забираю машину!'});
-      chat.status = 'sold';
-      balance += chat.bid;
-      purchased = false;
-      showConversation(chat);
-      gameSound.play('sale');
+      chat.messages.push({me: true, text: 'Хорошо, договорились.'});
+      waitForGuideBuyer(chat, () => {
+        chat.messages.push({me: false, text: 'Спасибо, забираю машину!'});
+        chat.status = 'sold';
+        balance += chat.bid;
+        purchased = false;
+        gameSound.play('sale');
+      });
     };
     $('guideCounter').disabled = Boolean(chat.agreed);
     $('guideCounter').onclick = () => showCounterOffer(chat, first);
+  }
+
+  function waitForGuideBuyer(chat, respond) {
+    chat.typing = true;
+    showConversation(chat);
+    buyerReplyTimer = setTimeout(() => {
+      chat.typing = false;
+      respond();
+      showConversation(chat);
+    }, npcTypingDelay());
   }
 
   function showCounterOffer(chat, first) {
@@ -304,21 +321,22 @@ function startGuidePractice() {
       const price = checkOffer();
       if (price === null) return;
       chat.messages.push({me: true, text: 'Моя цена — ' + money(price) + '. Устроит?'});
-      if (first && chat.raised) {
-        chat.status = 'declined';
-        chat.messages.push({me: false, text: 'За такую сумму пока не готов взять. Удачи с продажей!'});
-      } else if (first) {
-        chat.bid += Math.ceil((price - chat.bid) / 2);
-        chat.offer.bid = chat.bid;
-        chat.raised = true;
-        chat.messages.push({me: false, text: 'Могу немного добавить. За ' + money(chat.bid) + ' договоримся?'});
-      } else {
-        chat.bid = price;
-        chat.offer.bid = price;
-        chat.agreed = true;
-        chat.messages.push({me: false, text: 'Хорошо, эта цена меня устраивает.'});
-      }
-      showConversation(chat);
+      waitForGuideBuyer(chat, () => {
+        if (first && chat.raised) {
+          chat.status = 'declined';
+          chat.messages.push({me: false, text: 'За такую сумму пока не готов взять. Удачи с продажей!'});
+        } else if (first) {
+          chat.bid += Math.ceil((price - chat.bid) / 2);
+          chat.offer.bid = chat.bid;
+          chat.raised = true;
+          chat.messages.push({me: false, text: 'Могу немного добавить. За ' + money(chat.bid) + ' договоримся?'});
+        } else {
+          chat.bid = price;
+          chat.offer.bid = price;
+          chat.agreed = true;
+          chat.messages.push({me: false, text: 'Хорошо, эта цена меня устраивает.'});
+        }
+      });
     };
   }
 }

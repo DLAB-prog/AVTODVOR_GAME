@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"><meta name="theme-color" content="#131b21"><title>Автодвор 1.2.3 — авторынок</title>
 <meta name="avtodvor-mode" content="telegram">
-<link rel="stylesheet" href="style.css?v=1.2.3-vip1">
+<link rel="stylesheet" href="style.css?v=1.2.3-chat-badges">
 <body>
 <section id="startup" class="startup" aria-label="Запуск игры">
   <div class="startup-content">
@@ -66,7 +66,7 @@
   </div>
   <div id="creditsBody"></div>
 </dialog>
-<script src="game.js?v=1.2.3"></script><script src="trade.js?v=1.2.3-vip5"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.2.3-guide5"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.3-vip1"></script><script src="premium.js?v=1.2.3-vip5"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
+<script src="game.js?v=1.2.3-buyer-farewell"></script><script src="trade.js?v=1.2.3-chat-badges"></script><script src="seller-chat.js?v=1.2.3-chat-badges"></script><script src="car-photos.js?v=1.1.5"></script><script src="training.js?v=1.2.3-chat3"></script><script src="test-panel.js?v=1.1.7"></script><script src="leaderboard.js?v=1.1.8"></script><script src="profile.js?v=1.2.3-vip1"></script><script src="premium.js?v=1.2.3-vip5"></script><script src="player-market.js?v=1.2.0"></script><script src="trade-analytics.js?v=1.0.8"></script><script src="sound.js?v=1.1.7"></script><script>
 'use strict';
 function photo(car, seed = state.seed){
  const filename=listingPhoto(car,seed);
@@ -90,8 +90,9 @@ function setGameProfile(next, cue) {
     return;
   }
   if (!previous || previous.seasonNumber !== next.seasonNumber || previous.gameBase !== next.gameBase) return;
-  const previousLengths = new Map(previous.chats.map(chat => [chat.id, chat.messages.length]));
-  const received = next.chats.some(chat =>
+  const previousLengths = new Map([...previous.chats, ...(previous.purchaseChats ?? [])]
+    .map(chat => [chat.id, chat.messages.length]));
+  const received = [...next.chats, ...(next.purchaseChats ?? [])].some(chat =>
     chat.messages.slice(previousLengths.get(chat.id) ?? 0).some(message => !message.me)
   );
   if (received) gameSound.play('message');
@@ -114,6 +115,7 @@ function localSaved(change){
 function go(next, sync = false, scrollPosition = 0) {
   if (guideNavigation) return guideNavigation(next);
   threadId = null;
+  sellerDraft = null;
   page = next;
   selected = null;
   listingReturn = null;
@@ -128,46 +130,68 @@ function go(next, sync = false, scrollPosition = 0) {
   if (next === 'playerMarket' && hasVip()) loadPlayerMarket();
   if (serverMode && (next === 'garage' || (sync && ['market', 'chat', 'playerMarket'].includes(next)))) refreshChats(true);
 }
-function available(){return visibleOffers(state.seed,slot()).filter(c=>!state.cars.some(a=>a.id===c.id)&&!state.sold?.includes(c.id))}
+function available(period = slot()){return visibleOffers(state.seed,period).filter(c=>!state.cars.some(a=>a.id===c.id)&&!state.sold?.includes(c.id))}
 function garageCarStatus(car) {
   if (hasVip() && state.premiumView.carId === car.id) return 'На выставке';
   if (car.ad || car.marketId) return 'На продаже';
   return 'куплено';
 }
-function carCard(car, status, seed = state.seed) {
+function carCard(car, status, seed = state.seed, payable = car.ad?.price ?? car.price) {
   const button = document.createElement('button');
   button.className = 'card';
   button.dataset.carId = car.id;
-  button.innerHTML = photo(car, seed) + '<span><b>' + modelTitle(car.name) + ', ' + car.year + '</b><small>' +
-    engineLabel(car.engine) + ' · ' + (car.gearbox || 'МКПП') + ' · ' + fmt(car.km) + ' км</small><strong>' +
-    money(car.ad?.price ?? car.price) + '</strong><small class="meta">' + status + '</small></span>';
+  button.innerHTML = '<span class="card-media">' + photo(car, seed) + '</span><span><b>' +
+    modelTitle(car.name) + ', ' + car.year + '</b><small>' +
+    engineLabel(car.engine) + ' · ' + (car.gearbox || 'МКПП') + ' · ' + fmt(car.km) + ' км</small><span class="card-price">' +
+    listingPriceMarkup(car.ad?.price ?? car.price, payable) + '</span>' +
+    (status ? '<small class="meta">' + status + '</small>' : '') + '</span>';
   return button;
 }
 function drawList(cars){
  const grid=document.createElement('div');grid.className='grid';$('screen').append(grid);
  for (const c of cars) {
- const b = carCard(c, page === 'garage' || page === 'profile' ? garageCarStatus(c) : c.ad ? 'Моё объявление' : 'сегодня');
+ const publicListing = page === 'market' && !c.ad;
+ const b = carCard(c, publicListing ? '' : page === 'garage' || page === 'profile' ? garageCarStatus(c) : 'Моё объявление',
+   state.seed, publicListing ? sellerPrice(state, c) : c.ad?.price ?? c.price);
  if (page === 'garage' && buyoutChoice !== null) {
   b.disabled = !canBuyout(c);
   b.setAttribute('aria-pressed', String(buyoutChoice === c.id));
   b.onclick = () => {buyoutChoice = c.id; render(); $('confirmBuyout')?.focus();};
  } else b.onclick=()=>{
   if (page === 'profile') go('garage', true);
-  listingReturn = {id: c.id, scroll: window.scrollY, top: b.getBoundingClientRect().top};
+   const card = b.closest('.seller-card') ?? b;
+   listingReturn = {id: c.id, scroll: window.scrollY, top: card.getBoundingClientRect().top};
   selected = c;
   confirming = false;
   $('notice').textContent = '';
   render();
   window.scrollTo(0, 0);
- };grid.append(b)}
+ };
+ if (publicListing) {
+   const wrapper = document.createElement('div');
+   wrapper.className = 'seller-card';
+   wrapper.append(b.querySelector('.card-media'), b, sellerShortcut(c));
+   grid.append(wrapper);
+ } else grid.append(b);
+ }
 }
 
 function closeListing() {
   const previous = listingReturn;
+  if (previous?.threadId) {
+    if (previous.draft && selected.id.startsWith(slot() + '-')) openMarketConversation(selected);
+    else {
+      go('chat');
+      if (previous.sale) selectChat(previous.threadId);
+      else if (!previous.draft) selectSellerChat(previous.threadId);
+    }
+    window.scrollTo(0, previous.scroll);
+    return;
+  }
   go(page, false, previous?.scroll ?? 0);
   if (!previous) return;
   const card = [...$('screen').querySelectorAll('[data-car-id]')].find(item => item.dataset.carId === previous.id);
-  if (card) window.scrollBy(0, card.getBoundingClientRect().top - previous.top);
+  if (card) window.scrollBy(0, (card.closest('.seller-card') ?? card).getBoundingClientRect().top - previous.top);
 }
 
 function carDescription(car, seed = state.seed) {
@@ -189,12 +213,12 @@ function carDescription(car, seed = state.seed) {
       '<div><dt><span aria-hidden="true">' + icon + '</span> ' + label + '</dt><dd>' + value + '</dd></div>'
     ).join('') + '</dl><h2>Состояние</h2><p>' + (conditions[car.condition] || conditions[1]) + '</p>';
 }
-function carListing(c, owned, backLabel, seed = state.seed, ids = {back: 'back', actions: 'actions'}) {
- const gain = c.mean - c.price;
+function carListing(c, owned, backLabel, seed = state.seed, ids = {back: 'back', actions: 'actions'}, payable = c.price) {
+ const gain = c.mean - payable;
  return '<article class="detail"><button id="' + ids.back + '">← ' + backLabel +
    '</button><h2>' + modelTitle(c.name) + ', ' + c.year + '</h2>' + photo(c, seed) +
-   '<div class="pair"><span>' + (owned?'Цена покупки':'Цена продавца') + '</span><b class="amount">' +
-   money(c.price) + '</b></div>' + carDescription(c, seed) + '<div class="box">' +
+   '<div class="pair"><span>' + (owned?'Цена покупки':'Цена продавца') + '</span><span class="amount">' +
+   listingPriceMarkup(c.price, payable) + '</span></div>' + carDescription(c, seed) + '<div class="box">' +
    '<div class="pair">Средняя цена на рынке <b>' + money(c.mean) + '</b></div>' +
    '<div class="pair">Ожидаемая прибыль <b class="' + (gain<0?'neg':'pos') + '">' +
    (gain>0?'+':'') + money(gain) + '</b></div><small>' +
@@ -211,10 +235,13 @@ function marketHeading(count, clockId = 'clock') {
 }
 function updateMarketClock(clock) {
   if (!clock) return;
-  const seconds = 900 - Math.floor(Date.now() / 1000) % 900;
+  const seconds = Math.ceil((marketRotationMs - marketNow() % marketRotationMs) / 1000);
   clock.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 function tick() {
+  const now = marketNow();
+  renderSellerTiming(now);
+  renderBuyerTiming(now);
   tickPremium();
   tickSeason();
   updateMarketClock($('clock'));
@@ -229,17 +256,27 @@ function updateTelegramBackButton() {
 }
 function render(){
  if(!state || guideNavigation)return;
+ const period = slot();
+ if (page === 'market' && selected && !selected.id.startsWith(period + '-') &&
+     !state.cars.some(car => car.id === selected.id)) {
+   selected = null;
+   listingReturn = null;
+   confirming = false;
+   window.scrollTo(0, 0);
+   $('notice').textContent = 'Подборка обновилась.';
+ }
  updateTelegramBackButton();
  $('cash').textContent=money(state.balance);$('garage').textContent='Гараж · '+state.cars.length;
  for(const id of navigation)$(id).setAttribute('aria-pressed',String(page===id));
  const marketButton = $('playerMarket');
  marketButton.classList.toggle('vip-locked', !hasVip());
  marketButton.setAttribute('aria-label', hasVip() ? 'Рынок игроков' : 'Рынок игроков · нужен VIP');
+ shownSlot=period;
  const screen=$('screen');chatBadge();if(page==='profile'){drawPlayerProfile();return}if(page==='playerMarket'){drawPlayerMarket();return}if(page==='leaders'){drawLeaderboard();return}if(page==='chat'){drawChat();return}
  if(page==='training'){drawTraining();return}
  if(page==='testPanel'&&localTestPanel){drawTestPanel();return}
  if(page==='learn'){screen.innerHTML='<article class="detail"><h1>Как играть</h1><p><button id="replayGuide" class="primary" type="button">Повторно пройти обучение</button></p><h2>Как выбрать первую машину</h2><p>Открой объявление и сравни цену продавца со средней игровой ценой похожего автомобиля. Положительная разница показывает потенциальную прибыль.</p><div class="box">Учебный пример: продавец просит 90 000 ₽, а средняя цена — 100 000 ₽. Потенциальная прибыль составляет +10 000 ₽.</div><p>Подтверди покупку, затем открой гараж. '+(serverMode ? 'Деньги и машины сохраняются на сервере.' : 'Деньги и машины сохраняются в этом браузере.')+' В гараже можно выставить автомобиль на продажу. Прогноз ожидания первого покупателя виден при выборе цены продажи. Выбери «Согласен» или введи встречную цену.</p><p><button id="soundToggle" type="button" aria-label="Звуки игры" aria-pressed="false">Звуки игры</button></p><p><button id="openCredits" type="button">Источники фотографий</button></p><button id="back">Открыть рынок</button></article>';$('replayGuide').onclick=startGuidePractice;gameSound.bindToggle($('soundToggle'));$('openCredits').onclick=openPhotoCredits;$('back').onclick=()=>go('market');return}
- if(!selected){shownSlot=slot();const cars=page==='garage'?state.cars:available().filter(car=>car.band===marketBand);
+ if(!selected){const cars=page==='garage'?state.cars:available(period).filter(car=>car.band===marketBand);
  screen.innerHTML = page === 'garage'
    ? '<div class="head"><h1>Мой гараж</h1><small>В собственности · ' + cars.length + '</small></div>'
    : marketHeading(cars.length);
@@ -269,7 +306,9 @@ function render(){
  if(page==='garage' && serverMode) drawTradeAnalytics(screen);
  tick();return}
  const c=selected,owned=state.cars.some(v=>v.id===c.id);
- screen.innerHTML = carListing(c, owned, page === 'garage' ? 'Гараж' : 'Объявления');
+ const price=owned ? c.price : sellerPrice(state, c);
+ const backLabel = listingReturn?.threadId ? 'К переписке' : page === 'garage' ? 'Гараж' : 'Объявления';
+ screen.innerHTML = carListing(c, owned, backLabel, state.seed, undefined, price);
   $('back').onclick=closeListing;
  if(owned){
   const car=state.cars.find(v=>v.id===c.id);
@@ -278,19 +317,39 @@ function render(){
     if(!hasVip() || state.premiumView.carId!==car.id) tradePanel(car);
     drawPremiumCarActions(car);
   }
+  if (listingReturn?.sale) screen.querySelector('.detail h2').after($('actions'));
   return;
  }
  const a=$('actions');
- if(state.balance<c.price){a.textContent='Для покупки не хватает '+money(c.price-state.balance);return}
- if(confirming){a.innerHTML='<span>После покупки останется <b>'+money(state.balance-c.price)+'</b></span><button class="purchase-action" id="buy">Подтвердить покупку</button><button id="cancel">Отмена</button>';$('buy').onclick=()=>buy(c);$('cancel').onclick=()=>{confirming=false;render()}}
- else{a.innerHTML='<button class="purchase-action" id="choose">Купить за '+money(c.price)+'</button>';$('choose').onclick=()=>{confirming=true;render()}}
+ if (state.balance < price) {
+   a.textContent = 'Для покупки не хватает ' + money(price - state.balance);
+ } else if (confirming) {
+   a.innerHTML = '<span>После покупки останется <b>' + money(state.balance - price) +
+     '</b></span><button class="purchase-action" id="buy">Подтвердить покупку</button><button id="cancel">Отмена</button>';
+   $('buy').onclick = () => buy(c, price);
+   $('cancel').onclick = () => { confirming = false; render(); };
+ } else {
+   a.innerHTML = '<button class="purchase-action" id="choose">Купить за ' + money(price) + '</button>';
+   $('choose').onclick = () => { confirming = true; render(); };
+ }
+ const contact = addPremiumButton(a, sellerChat(state, c.id) ? 'Открыть чат' : 'Написать продавцу',
+   () => openMarketConversation(c));
+ contact.id = 'contactSeller';
+ contact.setAttribute('aria-label', contact.textContent + ' · ' + sellerName(state.seed, c.id));
 }
-async function buy(car){
- if(busy)return;busy=true;
- try{setGameProfile((await play('buy', {id:car.id})).profile, 'purchase');
- go('garage');$('notice').textContent='Покупка сохранена · '+modelTitle(car.name);
- }catch(e){await recover(e, 'market')}finally{busy=false}
+async function buy(car, price, errorPage = 'market', sellerRevision) {
+ if (busy) return;
+ busy = true;
+ try {
+   const action = sellerRevision === undefined ? 'buy' : 'acceptSellerOffer';
+   setGameProfile((await play(action, {id: car.id, price, revision: sellerRevision})).profile, 'purchase');
+   go('garage');
+   $('notice').textContent = 'Покупка сохранена · ' + modelTitle(car.name);
+ } catch (error) {
+   await recover(error, errorPage === 'chat' ? undefined : errorPage);
+ } finally { busy = false; }
 }
+
 const serverMode = document.querySelector('meta[name="avtodvor-mode"]')?.content;
 const navigation=['market','garage','chat','learn'];
 if(serverMode === 'telegram'){
@@ -334,6 +393,10 @@ async function serverRequest(action = null, args = {}, signal) {
     body: JSON.stringify({initData:telegramData, player, action, args, seasonNumber:state?.seasonNumber, tracking:tracksGameTime(), analytics:page==='garage'})
   });
   if (!response.headers.get('Content-Type')?.includes('application/json')) throw Error('Сервер временно недоступен.');
+  const serverTime = Number(response.headers.get('X-Avtodvor-Time'));
+  if (serverTime > (marketClockSample?.time ?? 0)) {
+    marketClockSample = {time: serverTime, received: performance.now()};
+  }
   const result = await response.json();
   if (!response.ok) throw Error(result.error ?? 'Сервер временно недоступен.');
   if (result.saveCode) saveCode = result.saveCode;
@@ -430,7 +493,7 @@ async function loadTelegram() {
     else if (selected) closeListing();
     else go(threadId ? 'chat' : selected || buyoutChoice !== null ? page : page === 'playerMarket' ? 'garage' : 'market', true);
   });
-  app.onEvent?.('activated', () => refreshChats(true));
+  app.onEvent?.('activated', resumeGame);
 }
 
 async function loadStartingProfile() {
@@ -491,9 +554,29 @@ async function start() {
 for (const event of ['gesturestart', 'gesturechange']) {
   document.addEventListener(event, gesture => gesture.preventDefault(), {passive:false});
 }
+function updateMarketRotation() {
+  if (!state || (page !== 'market' && page !== 'chat')) return;
+  const period = slot();
+  if (shownSlot === period) return;
+  if (page === 'chat' && state.chats.some(chat => chat.id === threadId)) {
+    shownSlot = period;
+    return;
+  }
+  render();
+}
+function resumeGame() {
+  updateMarketRotation();
+  refreshChats(true);
+}
 start();
-window.addEventListener('focus',()=>refreshChats(true));
-window.addEventListener('pageshow',event=>{if(event.persisted)refreshChats(true)});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshChats(true)});
-setInterval(()=>{if(!state)return;refreshChats();if(page==='market'&&!selected&&shownSlot!==slot())render();else tick()},1000);
+window.addEventListener('focus', resumeGame);
+window.addEventListener('pageshow', event => { if (event.persisted) resumeGame(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) resumeGame(); });
+setInterval(() => {
+  if (!state) return;
+  updateMarketRotation();
+  refreshChats();
+  markVisibleChatRead();
+  tick();
+}, 1000);
 </script></body></html>

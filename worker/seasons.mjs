@@ -248,16 +248,17 @@ export class Seasons extends DurableObject {
       }
       const result = await player.update(action === 'profile' ? null : action, args, identity, authDate,
         canActivate, cycle.number, openingBalance, cycle.gameBase, tracking, includeAnalytics);
-      if (action === 'reply') {
-        const data = result.profile;
-        this.saveScore(key, data
-          ? {deals: data.seasonDeals ?? 0, last: data.seasonLastSale ?? 0}
-          : await player.seasonSnapshot(cycle.number));
-      }
-      if (result.profile) {
-        this.sql.exec(`INSERT INTO entries(player, identity, joined) VALUES (?, ?, ?)
-          ON CONFLICT(player) DO UPDATE SET identity = excluded.identity
-          WHERE entries.identity != excluded.identity`, key, JSON.stringify(identity), Date.now());
+      const data = result.profile;
+      if (data) {
+        // A scheduled buyer response can settle a sale during any profile refresh.
+        this.sql.exec(`INSERT INTO entries(player, identity, joined, deals, last) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(player) DO UPDATE SET identity = excluded.identity, deals = excluded.deals,
+          last = excluded.last, dirty = 0
+          WHERE entries.identity != excluded.identity OR entries.deals != excluded.deals OR
+            entries.last != excluded.last OR entries.dirty != 0`,
+          key, JSON.stringify(identity), Date.now(), data.seasonDeals ?? 0, data.seasonLastSale ?? 0);
+      } else if (action === 'reply') {
+        this.saveScore(key, await player.seasonSnapshot(cycle.number));
       }
       if (action === 'profile') {
         result.leaderboard = await this.tables(key, cycle);

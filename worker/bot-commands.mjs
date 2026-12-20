@@ -50,6 +50,11 @@ export async function botCommand(request, env, message, call) {
   const reply = (text, reply_markup) => call('sendMessage', {chat_id: owner, text, reply_markup});
   if (command === '/start') {
     const user = message.from;
+    const appUrl = URL.parse(env.PUBLIC_BASE_URL || request.url);
+    const launchUrl = appUrl?.protocol === 'https:' && !appUrl.username && !appUrl.password
+      ? new URL('/', appUrl).href : null;
+    const inlineKeyboard = [[{text: 'Наш канал', url: newsUrl}]];
+    if (launchUrl) inlineKeyboard.unshift([{text: 'Начать играть', web_app: {url: launchUrl}}]);
     const name = /^[A-Za-z0-9_]{1,32}$/.test(user.username ?? '')
       ? '@' + user.username
       : (typeof user.first_name === 'string' ? user.first_name.trim().slice(0, 80) : '') || 'автолюбитель';
@@ -73,13 +78,9 @@ export async function botCommand(request, env, message, call) {
       ...prizes,
       '⏳ /timer покажет время до вайпа. Открой «Профиль», чтобы посмотреть рейтинг и медали.',
       '📣 Подпишись на наш канал, чтобы не пропустить новости и обновления.',
-      '🎮 Автодвор — игра-симулятор. Машины, сделки и деньги в игре виртуальные.'
-    ].join('\n\n'), {
-      inline_keyboard: [
-        [{text: 'Начать играть', web_app: {url: new URL('/', env.PUBLIC_BASE_URL || request.url).href}}],
-        [{text: 'Наш канал', url: newsUrl}]
-      ]
-    });
+      '🎮 Автодвор — игра-симулятор. Машины, сделки и деньги в игре виртуальные.',
+      ...(!launchUrl ? ['Ссылка на игру пока настраивается.'] : [])
+    ].join('\n\n'), {inline_keyboard: inlineKeyboard});
     return;
   }
   if (command === '/myid') {
